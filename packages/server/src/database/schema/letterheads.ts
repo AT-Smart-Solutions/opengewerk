@@ -13,8 +13,12 @@ import { check, foreignKey, jsonb, pgTable, text, uniqueIndex } from 'drizzle-or
 function paperWhole(file: AnyColumn, layout: AnyColumn): SQL {
   return sql`(${file} IS NULL AND ${layout} IS NULL) OR (${file} IS NOT NULL AND coalesce(
     ${layout} -> 'version' = '1'::jsonb
+    AND ${layout} -> 'pages' IN ('"all"'::jsonb, '"first"'::jsonb)
     AND ${layout} -> 'followingPagesTopMm' >= '15'::jsonb
-    AND ${layout} -> 'followingPagesTopMm' <= '80'::jsonb, false))`
+    AND ${layout} -> 'followingPagesTopMm' <= '80'::jsonb
+    AND ${layout} -> 'senderLine' IN ('true'::jsonb, 'false'::jsonb)
+    AND ${layout} -> 'footerRaiseMm' >= '0'::jsonb
+    AND ${layout} -> 'footerRaiseMm' <= '20'::jsonb, false))`
 }
 
 /**

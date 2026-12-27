@@ -632,8 +632,8 @@ jobs:
         run: |
           set -euo pipefail
           count=$(find "$SAMPLES/zugferd" -name '*.pdf' | wc -l)
-          if [ "$count" -lt 8 ]; then
-            echo "Erwartet waren mindestens acht ZUGFeRD-PDFs, gefunden: $count."
+          if [ "$count" -lt 15 ]; then
+            echo "Erwartet waren mindestens fünfzehn ZUGFeRD-PDFs, gefunden: $count."
             exit 1
           fi
           mkdir -p "$RUNNER_TEMP/reports"

@@ -74,13 +74,11 @@ export function paperAddress(which: 'active' | 'draft', paper: LetterPaperView):
 }
 
 /**
- * What a button was pressed for: the picture and the layout on the screen.
- * The server refuses it when somebody else changed them in the meantime.
+ * What a button was pressed for: the picture and the whole layout as they are
+ * kept. The server refuses it when somebody else changed them in the meantime.
  */
 function seen(paper: LetterPaperView) {
-  return {
-    seen: { sha256: paper.sha256, followingPagesTopMm: paper.layout.followingPagesTopMm },
-  }
+  return { seen: { sha256: paper.sha256, layout: paper.layout } }
 }
 
 /** Sends a letter paper as the image it is; it becomes the draft. */
@@ -92,13 +90,14 @@ export function uploadPaper(file: Blob): Promise<LetterheadView> {
   })
 }
 
+/** Lays documents out anew on a letter paper, which makes a draft of it. */
 export function changePaperLayout(
   paper: LetterPaperView,
-  followingPagesTopMm: number,
+  layout: LetterPaperLayout,
 ): Promise<LetterheadView> {
   return request<LetterheadView>(`${paperPath}/layout`, {
     method: 'PUT',
-    body: JSON.stringify({ ...seen(paper), followingPagesTopMm }),
+    body: JSON.stringify({ ...seen(paper), layout }),
   })
 }
 
@@ -113,7 +112,10 @@ export function decidePaper(
   })
 }
 
-/** A made up document on the letter paper, as the PDF a real one becomes. */
-export function previewPaper(): Promise<RequestedFile> {
-  return requestFile(`${paperPath}/preview`, 'application/pdf')
+/** A made up document on the letter paper, laid out like this, as the PDF a real one becomes. */
+export function previewPaper(layout: LetterPaperLayout): Promise<RequestedFile> {
+  return requestFile(
+    `${paperPath}/preview?layout=${encodeURIComponent(JSON.stringify(layout))}`,
+    'application/pdf',
+  )
 }

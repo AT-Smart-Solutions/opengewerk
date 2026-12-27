@@ -1,4 +1,4 @@
-import type { RoleKey } from '@opengewerk/domain'
+import { defaultLetterPaperLayout, type LetterPaperLayout, type RoleKey } from '@opengewerk/domain'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { render, screen, within } from '@testing-library/react'
 import { userEvent } from '@testing-library/user-event'
@@ -223,19 +223,30 @@ describe('the letterhead screen for the office', () => {
 
 /**
  * The letter paper (#1411): what is uploaded or changed is a draft, and every
- * button sends along the picture and the room that were on the screen.
+ * button sends along the picture and the layout it was pressed for.
  */
 describe('the letter paper', () => {
-  const paper = (letter: string, followingPagesTopMm = 45) => ({
+  const laidOut = (layout: Partial<LetterPaperLayout> = {}): LetterPaperLayout => ({
+    ...defaultLetterPaperLayout,
+    ...layout,
+  })
+  const paper = (letter: string, layout: Partial<LetterPaperLayout> = {}) => ({
     sha256: letter.repeat(64),
     mediaType: 'image/png',
     sizeBytes: 1000,
-    layout: { version: 1, followingPagesTopMm },
+    layout: laidOut(layout),
   })
   const withPaper = (active: unknown, draft: unknown) => ({ ...stored, paper: { active, draft } })
-  const seen = (letter: string, followingPagesTopMm = 45) => ({
-    seen: { sha256: letter.repeat(64), followingPagesTopMm },
+  const seen = (letter: string, layout: Partial<LetterPaperLayout> = {}) => ({
+    seen: { sha256: letter.repeat(64), layout: laidOut(layout) },
   })
+  /** Every setting away from what a letter paper starts with. */
+  const elsewhere = {
+    pages: 'first',
+    followingPagesTopMm: 52,
+    senderLine: false,
+    footerRaiseMm: 8,
+  } as const
   const root = '/settings/letterhead/paper'
 
   const show = async (view: unknown, ...roles: RoleKey[]) => {
@@ -247,7 +258,18 @@ describe('the letter paper', () => {
     return userEvent.setup()
   }
   const button = (name: string) => screen.queryByRole('button', { name })
+  const locked = (name: string) => screen.getByRole<HTMLButtonElement>('button', { name }).disabled
   const picker = () => screen.getByLabelText<HTMLInputElement>('Bild des Briefpapiers')
+  const field = (name: string) => screen.getByLabelText<HTMLInputElement>(name)
+  const top = () => field('Raum oben auf Folgeseiten')
+  const raise = () => field('Fußzeile höher setzen')
+  /** The four settings as somebody reads them off the screen. */
+  const onScreen = () => ({
+    pages: field('Nur Seite 1').checked ? 'first' : 'all',
+    followingPagesTopMm: Number(top().value),
+    senderLine: field('Drucken').checked,
+    footerRaiseMm: Number(raise().value),
+  })
 
   it('offers only to choose one while there is none', async () => {
     await show(stored)
@@ -287,9 +309,9 @@ describe('the letter paper', () => {
   })
 
   it('activates the draft that is shown, after asking', async () => {
-    const person = await show(withPaper(paper('a'), paper('b', 60)))
+    const person = await show(withPaper(paper('a'), paper('b', { followingPagesTopMm: 60 })))
 
-    serverSays('POST', `${root}/activate`, withPaper(paper('b', 60), null))
+    serverSays('POST', `${root}/activate`, withPaper(paper('b', { followingPagesTopMm: 60 }), null))
     await person.click(await screen.findByRole('button', { name: 'Aktivieren' }))
 
     const dialog = await screen.findByRole('alertdialog')
@@ -301,7 +323,7 @@ describe('the letter paper', () => {
     })
     expect(calls.find((call) => call.method === 'POST')).toMatchObject({
       path: `${root}/activate`,
-      body: seen('b', 60),
+      body: seen('b', { followingPagesTopMm: 60 }),
     })
   })
 
@@ -332,7 +354,11 @@ describe('the letter paper', () => {
     const room = await screen.findByLabelText('Raum oben auf Folgeseiten')
 
     expect(await screen.findByText(/Eine Änderung wird zuerst ein Entwurf/)).toBeTruthy()
-    serverSays('PUT', `${root}/layout`, withPaper(paper('a'), paper('a', 80)))
+    serverSays(
+      'PUT',
+      `${root}/layout`,
+      withPaper(paper('a'), paper('a', { followingPagesTopMm: 80 })),
+    )
 
     for (const refused of ['14', '81', 'viel']) {
       await person.clear(room)
@@ -342,11 +368,284 @@ describe('the letter paper', () => {
 
     await person.clear(room)
     await person.type(room, '80')
-    await person.click(screen.getByRole('button', { name: 'Raum übernehmen' }))
+    await person.click(screen.getByRole('button', { name: 'Einstellungen übernehmen' }))
     expect(await screen.findByText('Entwurf, noch nicht aktiv')).toBeTruthy()
     expect(calls.filter((call) => call.method === 'PUT')).toMatchObject([
-      { path: `${root}/layout`, body: { ...seen('a'), followingPagesTopMm: 80 } },
+      {
+        path: `${root}/layout`,
+        body: { ...seen('a'), layout: laidOut({ followingPagesTopMm: 80 }) },
+      },
     ])
+  })
+
+  it('keeps all four settings with one button', async () => {
+    const person = await show(withPaper(null, paper('a')))
+
+    await screen.findByLabelText('Raum oben auf Folgeseiten')
+    expect(onScreen()).toEqual({
+      pages: 'all',
+      followingPagesTopMm: 45,
+      senderLine: true,
+      footerRaiseMm: 0,
+    })
+    expect(button('Einstellungen übernehmen')).toBeNull()
+
+    serverSays('PUT', `${root}/layout`, withPaper(null, paper('a', elsewhere)))
+    await person.clear(top())
+    await person.type(top(), '52')
+    await person.click(field('Nur Seite 1'))
+    await person.click(field('Weglassen'))
+    await person.clear(raise())
+    await person.type(raise(), '8')
+    await person.click(screen.getByRole('button', { name: 'Einstellungen übernehmen' }))
+
+    await vi.waitFor(() => {
+      expect(button('Einstellungen übernehmen')).toBeNull()
+    })
+    expect(calls.filter((call) => call.method === 'PUT')).toMatchObject([
+      { path: `${root}/layout`, body: { ...seen('a'), layout: laidOut(elsewhere) } },
+    ])
+    expect(onScreen()).toEqual(elsewhere)
+    expect(locked('Aktivieren')).toBe(false)
+  })
+
+  it('takes a footer 0 to 20 mm further up, and neither keeps nor shows anything else', async () => {
+    const person = await show(withPaper(null, paper('a', { footerRaiseMm: 5 })))
+
+    await screen.findByLabelText('Fußzeile höher setzen')
+
+    for (const refused of ['-1', '21', '4,5', 'viel', '']) {
+      await person.clear(raise())
+
+      if (refused !== '') {
+        await person.type(raise(), refused)
+      }
+
+      expect(screen.getByText(/um 0 bis 20 mm höher setzen/), refused).toBeTruthy()
+      expect(raise().getAttribute('aria-invalid')).toBe('true')
+      expect(locked('Einstellungen übernehmen')).toBe(true)
+      expect(locked('Vorschau öffnen')).toBe(true)
+      expect(locked('Aktivieren')).toBe(true)
+      await person.type(raise(), '{Enter}')
+    }
+
+    expect(calls.some((call) => call.method === 'PUT')).toBe(false)
+
+    for (const fine of ['0', '20']) {
+      await person.clear(raise())
+      await person.type(raise(), fine)
+      expect(screen.queryByText(/um 0 bis 20 mm höher setzen/)).toBeNull()
+      expect(locked('Einstellungen übernehmen')).toBe(false)
+      expect(locked('Vorschau öffnen')).toBe(false)
+    }
+  })
+
+  it('locks the room with the first page alone, and puts back one that could not be kept', async () => {
+    const person = await show(withPaper(null, paper('a', { followingPagesTopMm: 52 })))
+
+    await screen.findByLabelText('Raum oben auf Folgeseiten')
+
+    // One that is wrong or missing goes back to the one that is kept.
+    for (const refused of ['14', '']) {
+      await person.clear(top())
+
+      if (refused !== '') {
+        await person.type(top(), refused)
+      }
+
+      expect(locked('Einstellungen übernehmen')).toBe(true)
+      await person.click(field('Nur Seite 1'))
+      expect(top().value).toBe('52')
+      expect(top().disabled).toBe(true)
+      expect(screen.getByText(/Gilt nur mit Briefpapier auf allen Seiten/)).toBeTruthy()
+      expect(locked('Einstellungen übernehmen')).toBe(false)
+      await person.click(field('Alle Seiten'))
+      expect(top().disabled).toBe(false)
+    }
+
+    // One that is fine stays, there and back.
+    await person.clear(top())
+    await person.type(top(), '60')
+    await person.click(field('Nur Seite 1'))
+    expect(top().value).toBe('60')
+    await person.click(field('Alle Seiten'))
+    expect(top().value).toBe('60')
+  })
+
+  it('previews what is on the screen, and lets nothing go on without it', async () => {
+    const person = await show(withPaper(paper('a'), paper('b')))
+    const tab = { location: { href: '' }, close: vi.fn() }
+
+    vi.stubGlobal('open', () => tab)
+    vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:vorschau')
+    await screen.findByLabelText('Weglassen')
+    expect(locked('Aktivieren')).toBe(false)
+    expect(locked('Anderes Bild wählen')).toBe(false)
+    expect(screen.queryByText(/Erst übernehmen/)).toBeNull()
+
+    await person.click(field('Weglassen'))
+    expect(
+      screen.getAllByRole('status').some((said) => said.textContent.includes('Erst übernehmen')),
+    ).toBe(true)
+    expect(locked('Aktivieren')).toBe(true)
+    expect(locked('Anderes Bild wählen')).toBe(true)
+    expect(picker().disabled).toBe(true)
+
+    await person.click(screen.getByRole('button', { name: 'Vorschau öffnen' }))
+    await vi.waitFor(() => {
+      expect(tab.location.href).toBe('blob:vorschau')
+    })
+
+    const asked = calls.find((call) => call.path.startsWith(`${root}/preview`))?.path ?? ''
+
+    expect(JSON.parse(new URLSearchParams(asked.split('?')[1]).get('layout') ?? '')).toEqual(
+      laidOut({ senderLine: false }),
+    )
+    expect(calls.some((call) => call.method !== 'GET')).toBe(false)
+
+    // Put back by hand, there is nothing left to keep.
+    await person.click(field('Drucken'))
+    expect(locked('Aktivieren')).toBe(false)
+    expect(locked('Anderes Bild wählen')).toBe(false)
+  })
+
+  it.each([
+    ['pages', 'first'],
+    ['followingPagesTopMm', 60],
+    ['senderLine', false],
+    ['footerRaiseMm', 9],
+  ] as const)('shows what somebody else set meanwhile: %s', async (name, value) => {
+    const person = await show(withPaper(null, paper('a')))
+
+    await screen.findByLabelText('Fußzeile höher setzen')
+    await person.clear(raise())
+    await person.type(raise(), '3')
+
+    // The answer to a button is where the screen learns of it.
+    serverSays('POST', `${root}/discard`, { message: 'Es wurde inzwischen geändert.' }, 409)
+    serverSays('GET', '/settings/letterhead', withPaper(null, paper('a', { [name]: value })))
+    await person.click(screen.getByRole('button', { name: 'Entwurf verwerfen' }))
+    await person.click(await screen.findByRole('button', { name: 'Verwerfen' }))
+
+    await vi.waitFor(() => {
+      const { version: _, ...now } = laidOut({ [name]: value })
+
+      expect(onScreen()).toEqual(now)
+    })
+    expect(button('Einstellungen übernehmen')).toBeNull()
+  })
+
+  /** Keeps back every answer to a change until it is let through. */
+  const holdChanges = () => {
+    const server = fetch
+    let letThrough = () => undefined as void
+    const held = new Promise<void>((resolve) => {
+      letThrough = resolve
+    })
+
+    vi.stubGlobal('fetch', async (path: string, init?: RequestInit) => {
+      const answer = await server(path, init)
+
+      if ((init?.method ?? 'GET') !== 'GET') {
+        await held
+      }
+
+      return answer
+    })
+
+    return () => {
+      letThrough()
+    }
+  }
+  /** Types over what is there; `clear` refuses a field that is only read. */
+  const typeOver = (
+    person: ReturnType<typeof userEvent.setup>,
+    into: HTMLInputElement,
+    typed: string,
+  ) =>
+    person.type(into, typed, {
+      initialSelectionStart: 0,
+      initialSelectionEnd: into.value.length,
+    })
+  /** Tries all four settings while a change is on its way, and loses none of them to its answer. */
+  const losesNothing = async (
+    person: ReturnType<typeof userEvent.setup>,
+    letThrough: () => void,
+  ) => {
+    await typeOver(person, top(), '60')
+    await typeOver(person, raise(), '12')
+    await person.click(field(field('Drucken').checked ? 'Weglassen' : 'Drucken'))
+    await person.click(field('Nur Seite 1'))
+
+    const before = onScreen()
+
+    letThrough()
+    await vi.waitFor(() => {
+      expect(locked('Anderes Bild wählen')).toBe(false)
+    })
+    expect(onScreen()).toEqual(before)
+
+    // Answered, the settings are open again, and what is typed waits to be kept.
+    await typeOver(person, raise(), '12')
+    expect(raise().value).toBe('12')
+    expect(locked('Aktivieren')).toBe(true)
+    await person.click(field('Nur Seite 1'))
+    expect(field('Nur Seite 1').checked).toBe(true)
+  }
+
+  it('takes no other setting while the settings are being kept', async () => {
+    const person = await show(withPaper(null, paper('a')))
+
+    await person.click(await screen.findByLabelText('Weglassen'))
+    serverSays('PUT', `${root}/layout`, withPaper(null, paper('a', { senderLine: false })))
+
+    const letThrough = holdChanges()
+
+    await person.click(screen.getByRole('button', { name: 'Einstellungen übernehmen' }))
+    await losesNothing(person, letThrough)
+  })
+
+  it('takes no other setting while a picture is being uploaded', async () => {
+    const person = await show(withPaper(null, paper('a')))
+
+    await screen.findByLabelText('Weglassen')
+    serverSays('PUT', `${root}/draft`, withPaper(null, paper('b')))
+
+    const letThrough = holdChanges()
+
+    await person.upload(picker(), new File(['b'], 'neu.png', { type: 'image/png' }))
+    await screen.findByRole('button', { name: 'Wird geprüft' })
+    await losesNothing(person, letThrough)
+  })
+
+  it('leaves the focus in the length whose Enter kept the settings', async () => {
+    const person = await show(withPaper(null, paper('a')))
+
+    await screen.findByLabelText('Weglassen')
+    serverSays('PUT', `${root}/layout`, withPaper(null, paper('a', { footerRaiseMm: 8 })))
+
+    const letThrough = holdChanges()
+
+    await typeOver(person, raise(), '8{Enter}')
+    await vi.waitFor(() => {
+      expect(raise().readOnly).toBe(true)
+    })
+    expect(document.activeElement).toBe(raise())
+    letThrough()
+    await vi.waitFor(() => {
+      expect(raise().readOnly).toBe(false)
+    })
+    expect(document.activeElement).toBe(raise())
+  })
+
+  it('says on which pages it lies', async () => {
+    const person = await show(withPaper(paper('a'), paper('b', { pages: 'first' })))
+
+    expect(
+      await screen.findByText(/Neue Belege tragen dieses Briefpapier auf jeder Seite/),
+    ).toBeTruthy()
+    await person.click(await screen.findByRole('button', { name: 'Aktivieren' }))
+    expect((await screen.findByRole('alertdialog')).textContent).toContain('tragen es auf Seite 1')
   })
 
   it('keeps what is typed in the letterhead when the paper changes', async () => {
@@ -392,20 +691,38 @@ describe('the letter paper', () => {
     })
     expect(tab.close).not.toHaveBeenCalled()
 
-    serverSays('GET', `${root}/preview`, { message: 'Der Renderer antwortet nicht.' }, 503)
+    serverSays(
+      'GET',
+      `${root}/preview?layout=${encodeURIComponent(JSON.stringify(laidOut()))}`,
+      { message: 'Der Renderer antwortet nicht.' },
+      503,
+    )
     await person.click(await screen.findByRole('button', { name: 'Vorschau öffnen' }))
     expect((await screen.findByRole('alert')).textContent).toContain('Der Renderer antwortet nicht')
     expect(tab.close).toHaveBeenCalled()
   })
 
   it('is shown to the office with nothing to press', async () => {
-    await show(withPaper(paper('a'), paper('b')), 'office')
+    await show(withPaper(paper('a'), paper('b', elsewhere)), 'office')
 
     expect(await screen.findByText('Ändern kann den Briefkopf nur der Inhaber.')).toBeTruthy()
     expect(screen.getByAltText('Das aktive Briefpapier')).toBeTruthy()
-    expect(screen.getByLabelText<HTMLInputElement>('Raum oben auf Folgeseiten').readOnly).toBe(true)
+    expect(onScreen()).toEqual(elsewhere)
+    expect(top().disabled).toBe(true)
+    expect(raise().readOnly).toBe(true)
 
-    for (const name of ['Aktivieren', 'Vorschau öffnen', 'Anderes Bild wählen']) {
+    for (const name of ['Alle Seiten', 'Nur Seite 1', 'Drucken', 'Weglassen']) {
+      expect(field(name).closest('fieldset')?.disabled).toBe(true)
+    }
+
+    for (const name of [
+      'Aktivieren',
+      'Entwurf verwerfen',
+      'Einstellungen übernehmen',
+      'Vorschau öffnen',
+      'Anderes Bild wählen',
+      'Briefpapier entfernen',
+    ]) {
       expect(button(name)).toBeNull()
     }
   })

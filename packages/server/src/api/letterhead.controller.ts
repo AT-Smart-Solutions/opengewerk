@@ -15,6 +15,7 @@ import {
   PayloadTooLargeException,
   Post,
   Put,
+  Query,
   Req,
   ServiceUnavailableException,
   StreamableFile,
@@ -25,7 +26,6 @@ import {
   businessNameProblem,
   defaultLetterPaperLayout,
   type FileId,
-  followingPagesTopProblem,
   ibanIsValid,
   largestLetterPaperBytes,
   largestLogoBytes,
@@ -33,8 +33,10 @@ import {
   letterheadFieldLabels,
   letterheadFields,
   type LetterPaperLayout,
+  letterPaperLayoutProblem,
   letterPaperMediaTypes,
   logoMediaTypes,
+  sameLetterPaperLayout,
   type TenantId,
 } from '@opengewerk/domain'
 import {
@@ -124,37 +126,78 @@ interface KeptPapers {
 }
 
 /**
+ * A layout out of a request, checked and made anew from the fields it has, so
+ * that nothing else somebody sends along is kept.
+ */
+function layoutFrom(value: unknown): LetterPaperLayout {
+  const problem = letterPaperLayoutProblem(value)
+
+  if (problem !== null) {
+    throw new BadRequestException(problem)
+  }
+
+  const { version, pages, followingPagesTopMm, senderLine, footerRaiseMm } =
+    value as LetterPaperLayout
+
+  return { version, pages, followingPagesTopMm, senderLine, footerRaiseMm }
+}
+
+/**
  * The letter paper somebody had before their eyes when they pressed the
- * button: its picture by its hash and the room at the top. What a button does
- * holds only for that one; changed since by somebody else, it is refused.
+ * button: its picture by its hash and the whole layout. What a button does
+ * holds only for that one; with any of it changed since by somebody else, it
+ * is refused.
  */
 interface SeenPaper {
   readonly sha256: string
-  readonly followingPagesTopMm: number
+  readonly layout: LetterPaperLayout
 }
 
 function seenFrom(body: unknown): SeenPaper {
   const seen = (body as { seen?: unknown } | null | undefined)?.seen as
-    { sha256?: unknown; followingPagesTopMm?: unknown } | null | undefined
+    { sha256?: unknown; layout?: unknown } | null | undefined
 
-  if (typeof seen?.sha256 !== 'string' || typeof seen.followingPagesTopMm !== 'number') {
+  if (typeof seen?.sha256 !== 'string' || letterPaperLayoutProblem(seen.layout) !== null) {
     throw new BadRequestException('Es fehlt, welcher Stand des Briefpapiers gemeint ist.')
   }
 
-  return { sha256: seen.sha256, followingPagesTopMm: seen.followingPagesTopMm }
+  return { sha256: seen.sha256, layout: layoutFrom(seen.layout) }
 }
 
 /** Refuses what was meant for another letter paper than the one that is there now. */
 function requireSeen(paper: KeptPaper, seen: SeenPaper): void {
-  if (
-    paper.sha256 !== seen.sha256 ||
-    paper.layout.followingPagesTopMm !== seen.followingPagesTopMm
-  ) {
+  if (paper.sha256 !== seen.sha256 || !sameLetterPaperLayout(paper.layout, seen.layout)) {
     throw new ConflictException(
       'Das Briefpapier wurde inzwischen geändert. Geändert ist jetzt nichts. Bitte die Seite neu ' +
         'laden, die Vorschau ansehen und dann noch einmal entscheiden.',
     )
   }
+}
+
+/**
+ * The layout a preview is asked for, or null for the one that is kept. It
+ * comes as JSON in the address, because looking at a preview changes nothing
+ * and stays a GET.
+ */
+function previewedLayout(asked: unknown): LetterPaperLayout | null {
+  if (asked === undefined) {
+    return null
+  }
+
+  let layout: unknown
+
+  try {
+    // Given twice, it is a list and no text.
+    layout = typeof asked === 'string' ? JSON.parse(asked) : undefined
+  } catch {
+    layout = undefined
+  }
+
+  if (layout === undefined) {
+    throw new BadRequestException('Die Einstellungen für die Vorschau sind nicht lesbar.')
+  }
+
+  return layoutFrom(layout)
 }
 
 const noDraft = 'Es gibt keinen Entwurf eines Briefpapiers.'
@@ -515,14 +558,22 @@ export class LetterheadController {
 
   /**
    * A made up document on the draft, or on the paper in use when there is no
-   * draft, printed the way a real one is. Nothing of it is kept. One at a
-   * time for a business: each takes the renderer everybody waits for. It
-   * stands before the route of the picture, whose address would take its own.
+   * draft, printed the way a real one is. With `layout` it is laid out as
+   * asked instead of as kept, which is how the settings show a change before
+   * it is made. Nothing of it is kept. One at a time for a business: each
+   * takes the renderer everybody waits for. It stands before the route of the
+   * picture, whose address would take its own.
    */
   @Get('paper/preview')
   @RequiresPermission('settings.write')
   @Header('Cache-Control', 'no-store')
-  async previewPaper(@CurrentIdentity() identity: RequestIdentity): Promise<StreamableFile> {
+  async previewPaper(
+    @CurrentIdentity() identity: RequestIdentity,
+    @Query('layout') asked: unknown,
+  ): Promise<StreamableFile> {
+    // Before the place for a preview is taken, which a refusal must not keep.
+    const layout = previewedLayout(asked)
+
     if (this.previewing.has(identity.tenantId)) {
       throw new ServiceUnavailableException(
         'Für diesen Betrieb entsteht gerade schon eine Vorschau. Bitte gleich noch einmal versuchen.',
@@ -540,11 +591,11 @@ export class LetterheadController {
           throw new ConflictException(noPaper)
         }
 
-        const { fileId, sha256, mediaType, layout } = shown
+        const { fileId, sha256, mediaType } = shown
 
         return {
           ...(await issuerOf(tx, identity.tenantId)),
-          paper: { fileId, sha256, mediaType, layout },
+          paper: { fileId, sha256, mediaType, layout: layout ?? shown.layout },
         }
       })
       const pdf = await this.prints.print(sampleDocument(issuer, todayInGermany()), identity)
@@ -593,9 +644,9 @@ export class LetterheadController {
 
   /**
    * Takes in a letter paper as the draft, in place of the draft before it.
-   * The one in use stays in use until the draft is activated. The draft takes
-   * the layout of the one in use, so that a new picture of the same paper
-   * needs nothing set again.
+   * The one in use stays in use until the draft is activated. The new draft
+   * takes the layout of the draft before it, or else of the one in use, so
+   * that a new picture of the same paper needs nothing set again.
    */
   @Put('paper/draft')
   @RequiresPermission('settings.write')
@@ -604,10 +655,10 @@ export class LetterheadController {
     const { blob, mediaType } = await this.receive(identity, request, paperLimits)
 
     return this.database.forTenant(identity, async (tx) => {
-      const { active } = await this.papers(tx, identity.tenantId, { lock: true })
+      const { active, draft: before } = await this.papers(tx, identity.tenantId, { lock: true })
       const draft = {
         paperDraftFileId: await fileRowFor(tx, identity.tenantId, blob, mediaType),
-        paperDraftLayout: active?.layout ?? defaultLetterPaperLayout,
+        paperDraftLayout: before?.layout ?? active?.layout ?? defaultLetterPaperLayout,
       }
 
       await tx
@@ -631,12 +682,7 @@ export class LetterheadController {
   @RequiresPermission('settings.write')
   changePaperLayout(@CurrentIdentity() identity: RequestIdentity, @Body() body: unknown) {
     const seen = seenFrom(body)
-    const top = (body as Record<string, unknown>)['followingPagesTopMm']
-    const problem = followingPagesTopProblem(top)
-
-    if (problem !== null) {
-      throw new BadRequestException(problem)
-    }
+    const layout = layoutFrom((body as Record<string, unknown>)['layout'])
 
     return this.changePaper(identity, ({ active, draft }) => {
       const base = draft ?? active
@@ -647,10 +693,7 @@ export class LetterheadController {
 
       requireSeen(base, seen)
 
-      return {
-        paperDraftFileId: base.fileId,
-        paperDraftLayout: { ...base.layout, followingPagesTopMm: Number(top) },
-      }
+      return { paperDraftFileId: base.fileId, paperDraftLayout: layout }
     })
   }
 

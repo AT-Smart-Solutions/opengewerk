@@ -3,6 +3,7 @@ import { readFileSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 
 import {
+  defaultLetterPaperLayout,
   documentContentVersion,
   permissions,
   type RoleKey,
@@ -2235,7 +2236,7 @@ describe('the rollback of 0208', () => {
             where table_name = 'letterheads' and column_name like 'paper%'`,
         )
       ).rowCount
-    const layout = '{"version": 1, "followingPagesTopMm": 45}'
+    const layout = JSON.stringify(defaultLetterPaperLayout)
 
     expect(statements).toHaveLength(1)
 

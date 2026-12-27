@@ -396,7 +396,13 @@ describe('a snapshot written in the first shape', () => {
       fileId: 'datei' as FileId,
       sha256: 'a'.repeat(64),
       mediaType: 'image/png',
-      layout: { version: 1 as const, followingPagesTopMm: 60 },
+      layout: {
+        version: 1 as const,
+        pages: 'first' as const,
+        followingPagesTopMm: 60,
+        senderLine: false,
+        footerRaiseMm: 8,
+      },
     }
 
     expect(currentContent({ ...read, issuer: { ...read.issuer, paper } }).issuer.paper).toEqual(

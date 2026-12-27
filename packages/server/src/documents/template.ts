@@ -64,7 +64,25 @@ import {
  */
 
 /** What the page is printed on, measured from the edges of an A4 sheet. */
-const margin: PageMargin = { top: '15mm', right: '20mm', bottom: '32mm', left: '20mm' }
+const margin = {
+  top: '15mm',
+  right: '20mm',
+  bottom: '32mm',
+  left: '20mm',
+} as const satisfies PageMargin
+
+/**
+ * The same with the footer further up, as a letter paper may ask (#1411). The
+ * footer rises by as much (`issuerFooter`), so what is between it and the text
+ * stays as it is.
+ */
+function marginOn(issuer: IssuerContent): PageMargin {
+  const raise = issuer.paper?.layout.footerRaiseMm ?? 0
+
+  return raise === 0
+    ? margin
+    : { ...margin, bottom: `${String(Number.parseInt(margin.bottom, 10) + raise)}mm` }
+}
 
 const money = new Intl.NumberFormat('de-DE', { style: 'currency', currency: 'EUR' })
 const quantities = new Intl.NumberFormat('de-DE', { maximumFractionDigits: 3 })
@@ -699,28 +717,47 @@ const pageStyle = `
 `
 
 /**
+ * How far down the sheet the mark of a draft may begin with the footer at its
+ * place. Turned as it is, it ends some 59 mm further down, and the text of a
+ * page at 265 mm. Measured with the renderer, with a millimetre to spare.
+ */
+const markRoomMm = 204
+
+/**
  * What a letter paper adds to the style of a page (#1411), and nothing
  * without one. The following pages start as far down as its layout says, so
  * that no line runs over its head; the first keeps its margin, because its
- * address has its place in the window of the envelope. The rules for a page
- * go before the margins the print job names.
+ * address has its place in the window of the envelope. Where the letter paper
+ * lies behind the first page alone, the others have no head to spare. The
+ * rules for a page go before the margins the print job names, so the room for
+ * the footer stands here as well.
+ *
+ * The line with the sender is hidden rather than left out: it keeps its
+ * height, and the address under it stays where the window is.
+ *
+ * The mark of a draft is placed from the top of the text on every page. With
+ * little room left between head and footer it moves up, or its first letter
+ * would be cut off and printed on the next page.
  *
  * The labels of a guarantee of durability are printed without letter paper
- * and keep the margins they always had.
+ * and keep the room at the top they always had.
  */
 function paperStyle(issuer: IssuerContent): string {
   if (issuer.paper === null) {
     return ''
   }
 
-  const { followingPagesTopMm } = issuer.paper.layout
+  const { pages, followingPagesTopMm, senderLine, footerRaiseMm } = issuer.paper.layout
+  const top = pages === 'first' ? Number.parseInt(margin.top, 10) : followingPagesTopMm
+  const { right, bottom, left } = marginOn(issuer)
 
   return `
-  @page { margin: ${String(followingPagesTopMm)}mm ${margin.right} ${margin.bottom} ${margin.left}; }
+  @page { margin: ${String(top)}mm ${right} ${bottom} ${left}; }
   @page :first { margin-top: ${margin.top}; }
   @page without-paper { margin-top: ${margin.top}; }
   .durability { page: without-paper; }
-`
+  .draft { top: ${String(Math.min(120, markRoomMm - top - footerRaiseMm))}mm; }
+${senderLine ? '' : '  .sender { visibility: hidden; }\n'}`
 }
 
 /**
@@ -921,6 +958,9 @@ function footer(content: DocumentContent): string {
 
 /** The footer of a page with what a letter of the business carries, for any letter of it. */
 function issuerFooter(issuer: IssuerContent): string {
+  // Chromium stands the footer on the bottom edge of the sheet. Room under it
+  // is what moves it up, and the margin grows by the same (`marginOn`).
+  const raise = issuer.paper?.layout.footerRaiseMm ?? 0
   const columns = [
     [issuer.name, ...addressLines(issuer, issuer.country)],
     [
@@ -952,7 +992,7 @@ function issuerFooter(issuer: IssuerContent): string {
     ${fontFaces([400])}
     .footer {
       font-family: ${typeface}; font-size: 7pt; line-height: 1.35; color: #5b6573;
-      width: 100%; box-sizing: border-box; padding: 3mm 20mm 0;
+      width: 100%; box-sizing: border-box; padding: 3mm 20mm ${raise === 0 ? '0' : `${String(raise)}mm`};
       -webkit-print-color-adjust: exact;
     }
     .page { text-align: right; margin-bottom: 1.2mm; }
@@ -1078,7 +1118,7 @@ ${draft ? '<div class="draft">ENTWURF</div>' : ''}
 </body>
 </html>`
 
-  return { html, footerHtml: footer(content), margin }
+  return { html, footerHtml: footer(content), margin: marginOn(content.issuer) }
 }
 
 /**
@@ -1126,7 +1166,7 @@ ${draft ? '<div class="draft">ENTWURF</div>' : ''}
 </body>
 </html>`
 
-  return { html, footerHtml: footer(content), margin }
+  return { html, footerHtml: footer(content), margin: marginOn(content.issuer) }
 }
 
 /** What the instructions of a service call print (#292): for whom, about which call, the sheets, and a request signed at the door. */
@@ -1214,5 +1254,5 @@ ${pageStyle}${paperStyle(facts.issuer)}
 </body>
 </html>`
 
-  return { html, footerHtml: issuerFooter(facts.issuer), margin }
+  return { html, footerHtml: issuerFooter(facts.issuer), margin: marginOn(facts.issuer) }
 }

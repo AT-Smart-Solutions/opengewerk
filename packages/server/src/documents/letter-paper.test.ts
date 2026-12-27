@@ -11,17 +11,24 @@ import {
   PDFRawStream,
   PDFRef,
 } from '@cantoo/pdf-lib'
-import type { DocumentContent, FileId, InstructionContent } from '@opengewerk/domain'
-import { readRendererConfiguration, rendererFor } from '@opengewerk/platform-server'
+import {
+  defaultLetterPaperLayout,
+  type DocumentContent,
+  type FileId,
+  type InstructionContent,
+  type IssuerContent,
+  type LetterPaperLayout,
+} from '@opengewerk/domain'
+import { type PrintJob, readRendererConfiguration, rendererFor } from '@opengewerk/platform-server'
 import { describe, expect, it } from 'vitest'
 
 import { durabilityLabelSvg } from './durability-label.js'
 import { legalPage } from './legal-graphics.js'
 import { checkLetterPaper, finishedPrint, withLetterPaper } from './letter-paper.js'
 import { readLetterPaper } from './letter-paper-image.js'
-import { printJob } from './template.js'
+import { callInstructionsJob, instructionSheet, printJob } from './template.js'
 import { jpegPicture, pngChunk, pngPicture } from './test-pictures.js'
-import { content, item } from './test-samples.js'
+import { callInstructions, content, item } from './test-samples.js'
 
 /**
  * The letter paper (#1411): which pictures are taken, that a picture comes
@@ -360,15 +367,45 @@ describe('a letter paper under a print', () => {
         (picture) => picture !== null,
       )
 
-    expect(await papered({ fromMark: null, last: 1 })).toEqual([true, true, true, true, false])
-    expect(await papered({ fromMark: 'stelle', last: 1 })).toEqual([
+    const all = { following: false, fromMark: null, last: 0 }
+
+    expect(await papered({ ...all, last: 1 })).toEqual([true, true, true, true, false])
+    expect(await papered({ ...all, fromMark: 'stelle', last: 1 })).toEqual([
       true,
       true,
       false,
       false,
       false,
     ])
-    await expect(papered({ fromMark: 'anderswo', last: 0 })).rejects.toThrow('fehlt die Stelle')
+    await expect(papered({ ...all, fromMark: 'anderswo' })).rejects.toThrow('fehlt die Stelle')
+
+    // On the first page alone, whatever else is spared.
+    for (const without of [{}, { last: 1 }, { fromMark: 'stelle' }]) {
+      expect(await papered({ ...all, ...without, following: true })).toEqual([
+        true,
+        false,
+        false,
+        false,
+        false,
+      ])
+    }
+  })
+
+  it('goes by the layout, also for a sheet without a record of its own', async () => {
+    const under = async (pages: LetterPaperLayout['pages'], count: number) =>
+      picturesOf(
+        await PDFDocument.load(
+          await finishedPrint(
+            await printed(count),
+            { picture: jpegPicture(), layout: { ...defaultLetterPaperLayout, pages } },
+            null,
+          ),
+        ),
+      ).map((picture) => picture !== null)
+
+    expect(await under('all', 3)).toEqual([true, true, true])
+    expect(await under('first', 3)).toEqual([true, false, false])
+    expect(await under('first', 1)).toEqual([true])
   })
 
   it('leaves a print without one untouched', async () => {
@@ -424,11 +461,20 @@ function lettersOf(font: PDFDict): ReadonlyMap<string, string> {
 }
 
 /**
- * The pieces of text on a page, from its top down, each with how many
- * millimetres its base line lies under the edge of the sheet. Reads the few
- * operators Chromium writes text with, and nothing else of a PDF.
+ * A piece of text on a page: how many millimetres its base line begins under
+ * the top edge of the sheet and from its left one.
  */
-function textOf(document: PDFDocument, index: number): { text: string; under: number }[] {
+interface Piece {
+  text: string
+  readonly under: number
+  readonly across: number
+}
+
+/**
+ * The pieces of text on a page, from its top down. Reads the few operators
+ * Chromium writes text with, and nothing else of a PDF.
+ */
+function textOf(document: PDFDocument, index: number): Piece[] {
   const page = document.getPage(index)
   const fonts = page.node.Resources()?.lookup(PDFName.of('Font'), PDFDict)
   const letters = new Map(
@@ -441,7 +487,7 @@ function textOf(document: PDFDocument, index: number): { text: string; under: nu
   const streams = (contents instanceof PDFArray ? contents.asArray() : [contents])
     .map((entry) => document.context.lookup(entry) as PDFRawStream)
     .map((stream) => Buffer.from(decodePDFRawStream(stream).decode()).toString('latin1'))
-  const pieces: { text: string; under: number }[] = []
+  const pieces: Piece[] = []
   const kept: Matrix[] = []
   let current: Matrix = [1, 0, 0, 1, 0, 0]
   let font = ''
@@ -459,9 +505,13 @@ function textOf(document: PDFDocument, index: number): { text: string; under: nu
     } else if (line.endsWith(' Tf')) {
       font = words[0] ?? ''
     } else if (line.endsWith(' Tm')) {
-      const down = after(six(), current)[5]
+      const [, , , , right, up] = after(six(), current)
 
-      pieces.push({ text: '', under: ((page.getHeight() - down) / 72) * 25.4 })
+      pieces.push({
+        text: '',
+        under: ((page.getHeight() - up) / 72) * 25.4,
+        across: (right / 72) * 25.4,
+      })
     }
 
     for (const [, glyphs] of line.matchAll(/<(\w+)> Tj/g)) {
@@ -493,35 +543,109 @@ describe.runIf(process.env['RENDERER_URL'])('a letter paper under what Chromium 
     graphic,
   })
 
-  function onPaper(document: DocumentContent, followingPagesTopMm = 80): DocumentContent {
+  /** Laid out on the picture, with what a test does not say as it starts out. */
+  function onPaper<Content extends { readonly issuer: IssuerContent }>(
+    printed: Content,
+    layout: Partial<LetterPaperLayout> = {},
+  ): Content {
     const paper = {
       fileId: 'papier' as FileId,
       sha256: createHash('sha256').update(picture).digest('hex'),
       mediaType: 'image/jpeg',
-      layout: { version: 1 as const, followingPagesTopMm },
+      layout: { ...defaultLetterPaperLayout, ...layout },
     }
 
-    return { ...document, issuer: { ...document.issuer, paper } }
+    return { ...printed, issuer: { ...printed.issuer, paper } }
   }
 
-  it('begins the text of the following pages where it is set, and leaves the first page as it is', async () => {
-    const long = content(
-      { number: 'RE-2026-0040' },
+  /** A job printed and laid on the letter paper its issuer names, as the application does it. */
+  async function finish(
+    job: PrintJob,
+    { paper }: IssuerContent,
+    record: DocumentContent | null,
+  ): Promise<PDFDocument> {
+    return PDFDocument.load(
+      await finishedPrint(
+        await render(job),
+        paper === null ? null : { picture, layout: paper.layout },
+        record,
+      ),
+    )
+  }
+
+  const print = (record: DocumentContent) =>
+    finish(
+      printJob(record, { logo: null, durabilityLabel: durabilityLabelSvg }),
+      record.issuer,
+      record,
+    )
+
+  const invoiceOf = (count: number, number: string | null = 'RE-2026-0040') =>
+    content(
+      { number },
       {
-        lines: Array.from({ length: 40 }, (_, index) =>
+        lines: Array.from({ length: count }, (_, index) =>
           item(`Steckdose setzen, Raum ${String(index + 1)}`, 2000, 3850),
         ),
       },
     )
-    const print = async (invoice: DocumentContent, paper: Uint8Array | null) =>
-      PDFDocument.load(
-        await finishedPrint(
-          await render(printJob(invoice, { logo: null, durabilityLabel: null })),
-          paper,
-          invoice,
-        ),
-      )
-    const plain = textOf(await print(long, null), 0)
+
+  const pagesOf = (pdf: PDFDocument) => pdf.getPages().map((_, index) => textOf(pdf, index))
+
+  /** What Chromium printed as the footer, from the page count down, and what stands above it. */
+  function partsOf(page: readonly Piece[]): { body: Piece[]; footer: Piece[] } {
+    const from = page.findLast((piece) => piece.text.startsWith('Seite'))?.under ?? Number.NaN
+
+    // The page count comes in pieces on one line.
+    return {
+      body: page.filter((piece) => piece.under < from - 0.1),
+      footer: page.filter((piece) => piece.under >= from - 0.1),
+    }
+  }
+
+  /** Every page ends its text above its footer, and the footer says the same on each. */
+  function expectApart(pages: readonly (readonly Piece[])[], raise: number): void {
+    for (const page of pages) {
+      const { body, footer } = partsOf(page)
+      const said = footer.map((piece) => piece.text)
+
+      for (const detail of [
+        'Hafenstraße 12',
+        '20457 Hamburg',
+        'Steuernummer 22/815/08154',
+        'Deutsche Kreditbank',
+        'IBAN DE02 1203 0000 0000 2020 51',
+      ]) {
+        expect(said).toContain(detail)
+      }
+
+      expect(body.length).toBeGreaterThan(0)
+      expect(Math.max(...body.map((piece) => piece.under))).toBeLessThan(265 - raise)
+      expect(Math.min(...footer.map((piece) => piece.under))).toBeGreaterThan(270 - raise)
+      // Text of the page among the footer would stand there as one piece more.
+      expect(footer).toHaveLength(partsOf(pages[0] ?? []).footer.length)
+    }
+  }
+
+  /** The positions of an invoice in the order they are printed, over all pages. */
+  const positionsOn = (pages: readonly (readonly Piece[])[]) =>
+    pages.flat().flatMap((piece) => {
+      const [, room] = /^Steckdose setzen, Raum (\d+)$/.exec(piece.text) ?? []
+
+      return room === undefined ? [] : [Number(room)]
+    })
+
+  const papered = (pdf: PDFDocument) => picturesOf(pdf).map((under) => under !== null)
+
+  /** An instruction of more than one page. */
+  const longWords = Array.from(
+    { length: 90 },
+    (_, index) => `Absatz ${String(index + 1)}: Sie haben das Recht, diesen Vertrag zu widerrufen.`,
+  ).join('\n\n')
+
+  it('begins the text of the following pages where it is set, and leaves the first page as it is', async () => {
+    const long = invoiceOf(40)
+    const plain = textOf(await print(long), 0)
     const senderOf = (texts: ReturnType<typeof textOf>) =>
       texts.find((piece) => piece.text.startsWith('Elektro Nord GmbH ·'))?.under ?? Number.NaN
 
@@ -534,7 +658,7 @@ describe.runIf(process.env['RENDERER_URL'])('a letter paper under what Chromium 
     expect(senderOf(plain)).toBeLessThan(49)
 
     for (const top of [45, 62]) {
-      const pdf = await print(onPaper(long, top), picture)
+      const pdf = await print(onPaper(long, { followingPagesTopMm: top }))
       const [first, second] = [textOf(pdf, 0), textOf(pdf, 1)]
 
       // The base line of the head of the table, whose cells have 1.5 mm of room.
@@ -547,26 +671,13 @@ describe.runIf(process.env['RENDERER_URL'])('a letter paper under what Chromium 
       expect(Math.abs(senderOf(first) - senderOf(plain))).toBeLessThan(0.5)
       expect(first[0]?.under).toBeCloseTo(senderOf(first), 5)
 
-      // The footer, as text on both pages.
-      for (const page of [first, second]) {
-        const footer = page.filter((piece) => piece.under > 265).map((piece) => piece.text)
-
-        for (const detail of [
-          'Hafenstraße 12',
-          '20457 Hamburg',
-          'Steuernummer 22/815/08154',
-          'Deutsche Kreditbank',
-          'IBAN DE02 1203 0000 0000 2020 51',
-        ]) {
-          expect(footer).toContain(detail)
-        }
-      }
+      expectApart(pagesOf(pdf), 0)
     }
   }, 60_000)
 
   it('spares the labels of a guarantee and the notice of the Commission', async () => {
     const graphic = 'guarantee-notice-de-2025-09-25'
-    const quote = onPaper({
+    const quote = {
       ...content(
         { kind: 'quote', number: 'AN-2026-0001', serviceFrom: null, serviceUntil: null },
         {
@@ -580,27 +691,186 @@ describe.runIf(process.env['RENDERER_URL'])('a letter paper under what Chromium 
         instruction('Widerrufsbelehrung', null),
         instruction('Mitteilung zur Gewährleistung', graphic),
       ],
-    })
-    const pdf = await PDFDocument.load(
-      await finishedPrint(
-        await render(printJob(quote, { logo: null, durabilityLabel: durabilityLabelSvg })),
-        picture,
-        quote,
-      ),
-    )
+    }
+    const official = streamsOf(await PDFDocument.load(await legalPage(graphic)))
+    const everywhere = await print(onPaper(quote, { followingPagesTopMm: 80 }))
 
     // The quote, its instruction, two labels and the notice.
-    expect(picturesOf(pdf).map((under) => under !== null)).toEqual([
-      true,
-      true,
-      false,
-      false,
-      false,
-    ])
-
+    expect(papered(everywhere)).toEqual([true, true, false, false, false])
     // The notice is the page of the Commission, stream for stream.
-    const official = streamsOf(await PDFDocument.load(await legalPage(graphic)))
+    expect(streamsOf(everywhere).at(-1)).toEqual(official[0])
 
-    expect(streamsOf(pdf).at(-1)).toEqual(official[0])
+    // On the first page alone, the instruction has none either, and begins as
+    // far up as the labels. The footer is further up on all of them.
+    const first = await print(
+      onPaper(quote, { pages: 'first', followingPagesTopMm: 80, footerRaiseMm: 20 }),
+    )
+    const pages = pagesOf(first).slice(0, 4)
+
+    expect(papered(first)).toEqual([true, false, false, false, false])
+    expect(streamsOf(first).at(-1)).toEqual(official[0])
+    expectApart(pages, 20)
+
+    for (const page of pages.slice(1)) {
+      expect(page[0]?.text).toMatch(/^Anlage /)
+      expect(page[0]?.under).toBeGreaterThan(15)
+      expect(page[0]?.under).toBeLessThan(21)
+    }
+  }, 60_000)
+
+  it('lies on every page or on the first alone, where the others begin at the plain margin', async () => {
+    const long = invoiceOf(40)
+    const everywhere = await print(onPaper(long))
+    const first = await print(onPaper(long, { pages: 'first' }))
+
+    expect(papered(everywhere)).toEqual([true, true, true])
+    expect(papered(first)[0]).toBe(true)
+    expect(papered(first).slice(1)).toEqual(
+      papered(first)
+        .slice(1)
+        .map(() => false),
+    )
+    expect(papered(first).length).toBeGreaterThan(1)
+
+    for (const page of pagesOf(first).slice(1)) {
+      expect(page[0]?.under).toBeGreaterThan(15)
+      expect(page[0]?.under).toBeLessThan(21)
+    }
+
+    expect(textOf(first, 0).filter((piece) => !piece.text.startsWith('Seite'))).toHaveLength(
+      textOf(everywhere, 0).filter((piece) => !piece.text.startsWith('Seite')).length,
+    )
+
+    // A document of one page is the same either way.
+    const short = invoiceOf(2)
+    const [one, other] = [
+      await print(onPaper(short)),
+      await print(onPaper(short, { pages: 'first' })),
+    ]
+
+    expect(papered(one)).toEqual([true])
+    expect(papered(other)).toEqual([true])
+    expect(pagesOf(other)).toEqual(pagesOf(one))
+  }, 60_000)
+
+  it('lies under the first page of an instruction printed by itself, and of those of a call', async () => {
+    const layout = { pages: 'first', footerRaiseMm: 20 } as const
+    const quote = onPaper(
+      {
+        ...content(
+          { kind: 'quote', number: 'AN-2026-0002' },
+          { lines: [item('Prüfung', 1000, 9_000)] },
+        ),
+        instructions: [{ ...instruction('Widerrufsbelehrung', null), text: longWords }],
+      },
+      layout,
+    )
+    const call = onPaper(callInstructions, layout)
+    const assets = { logo: null, durabilityLabel: null }
+
+    for (const pdf of [
+      await finish(instructionSheet(quote, 0, assets), quote.issuer, null),
+      await finish(callInstructionsJob(call, assets), call.issuer, null),
+    ]) {
+      const [head, ...following] = papered(pdf)
+      const pages = pagesOf(pdf)
+
+      expect(head).toBe(true)
+      expect(following.length).toBeGreaterThan(0)
+      expect(following).not.toContain(true)
+      expectApart(pages, 20)
+
+      for (const page of pages.slice(1)) {
+        expect(page[0]?.under).toBeGreaterThan(15)
+        expect(page[0]?.under).toBeLessThan(21)
+      }
+    }
+  }, 60_000)
+
+  it('leaves out the line with the sender, and every other word where it was', async () => {
+    const short = invoiceOf(2)
+    const isSender = (piece: Piece) => piece.text.startsWith('Elektro Nord GmbH ·')
+    const withLine = textOf(await print(onPaper(short)), 0)
+    const without = textOf(await print(onPaper(short, { senderLine: false })), 0)
+
+    expect(withLine.filter(isSender)).toHaveLength(1)
+    expect(without.filter(isSender)).toEqual([])
+
+    const rest = withLine.filter((piece) => !isSender(piece))
+
+    for (const line of ['Hausverwaltung Kramer GmbH', 'Mühlenkamp 8', '22303 Hamburg']) {
+      expect(without.map((piece) => piece.text)).toContain(line)
+    }
+
+    expect(without.map((piece) => piece.text)).toEqual(rest.map((piece) => piece.text))
+
+    for (const [index, piece] of without.entries()) {
+      expect(Math.abs(piece.under - (rest[index]?.under ?? Number.NaN))).toBeLessThan(0.01)
+      expect(Math.abs(piece.across - (rest[index]?.across ?? Number.NaN))).toBeLessThan(0.01)
+    }
+  }, 60_000)
+
+  it('has the footer as much further up as it is set, and no text under it', async () => {
+    const long = {
+      ...invoiceOf(40),
+      instructions: [{ ...instruction('Widerrufsbelehrung', null), text: longWords }],
+    }
+    const footers: Piece[][] = []
+
+    for (const raise of [0, 8, 20]) {
+      const pages = pagesOf(await print(onPaper(long, { footerRaiseMm: raise })))
+
+      expectApart(pages, raise)
+      expect(positionsOn(pages)).toEqual(Array.from({ length: 40 }, (_, index) => index + 1))
+      // The instruction goes over more than one page, and all of it is there.
+      expect(pages.flat().filter((piece) => /^Absatz \d+:/.test(piece.text))).toHaveLength(90)
+      footers.push(partsOf(pages[0] ?? []).footer.filter((piece) => /[A-Z]{2}/.test(piece.text)))
+    }
+
+    const [still, ...raised] = footers
+
+    for (const [index, raise] of [8, 20].entries()) {
+      const moved = raised[index] ?? []
+
+      // The same words, each as much further up.
+      expect(moved.map((piece) => piece.text)).toEqual(still?.map((piece) => piece.text))
+
+      for (const [at, piece] of moved.entries()) {
+        const up = (still?.[at]?.under ?? Number.NaN) - piece.under
+
+        expect(Math.abs(up - raise)).toBeLessThan(0.5)
+        expect(piece.across).toBeCloseTo(still?.[at]?.across ?? Number.NaN, 2)
+      }
+    }
+  }, 60_000)
+
+  it('keeps every position once with as little room as it can be set to', async () => {
+    const pages = pagesOf(
+      await print(onPaper(invoiceOf(40), { followingPagesTopMm: 80, footerRaiseMm: 20 })),
+    )
+
+    expectApart(pages, 20)
+    expect(positionsOn(pages)).toEqual(Array.from({ length: 40 }, (_, index) => index + 1))
+
+    for (const page of pages.slice(1)) {
+      expect(page[0]?.under).toBeGreaterThan(80)
+    }
+  }, 60_000)
+
+  it('marks every page of a draft once, with the whole word, however little room there is', async () => {
+    const pages = pagesOf(
+      await print(onPaper(invoiceOf(75, null), { followingPagesTopMm: 80, footerRaiseMm: 20 })),
+    )
+
+    expect(pages.length).toBeGreaterThan(3)
+
+    for (const page of pages) {
+      // A letter cut off at the end of a page would begin the next one.
+      const marks = page.filter((piece) => /^[ENTWURF]+$/.test(piece.text))
+
+      expect(marks.map((piece) => piece.text)).toEqual(['ENTWURF'])
+      // Its first letter is its lowest, and stands above the end of the text.
+      expect(marks[0]?.under).toBeLessThan(245)
+    }
   }, 60_000)
 })

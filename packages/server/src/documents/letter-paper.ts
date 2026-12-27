@@ -8,7 +8,7 @@ import {
   PDFRawStream,
   PDFRef,
 } from '@cantoo/pdf-lib'
-import type { DocumentContent } from '@opengewerk/domain'
+import type { DocumentContent, LetterPaperLayout } from '@opengewerk/domain'
 
 import { withLegalPages } from './legal-graphics.js'
 import {
@@ -34,13 +34,15 @@ const pictureName = 'OpenGewerkPaper'
 
 /** The pages of a print that carry no letter paper, by their place in the file. */
 export interface PagesWithoutPaper {
+  /** Every page after the first. */
+  readonly following: boolean
   /** From this name of a place on, see `withoutPaperMark`, or null for none. */
   readonly fromMark: string | null
   /** So many at the end, which are swapped for pages the law prescribes. */
   readonly last: number
 }
 
-const noPages: PagesWithoutPaper = { fromMark: null, last: 0 }
+const noPages: PagesWithoutPaper = { following: false, fromMark: null, last: 0 }
 
 /**
  * A printed PDF with the picture behind its pages, to the edge of each.
@@ -61,10 +63,13 @@ async function under(
 ): Promise<Uint8Array> {
   const document = await PDFDocument.load(printed, { updateMetadata: false })
   const pages = document.getPages()
-  const end = pages.length - without.last
   const papered = pages.slice(
     0,
-    without.fromMark === null ? end : Math.min(end, pageOf(document, without.fromMark)),
+    Math.min(
+      pages.length - without.last,
+      without.following ? 1 : pages.length,
+      without.fromMark === null ? pages.length : pageOf(document, without.fromMark),
+    ),
   )
   const image = embedded(document.context, picture)
   const drawings = new Map<string, PDFRef>()
@@ -159,23 +164,33 @@ function pageOf(document: PDFDocument, mark: string): number {
   return index
 }
 
+/** The letter paper a print goes on: its picture, and how a document is laid out on it. */
+export interface PaperUnderPrint {
+  readonly picture: Uint8Array
+  readonly layout: LetterPaperLayout
+}
+
 /**
  * A finished print of a document: its letter paper under it, and then the
  * pages the law prescribes in place of the empty ones at its end. In this
  * order, so that the letter paper never reaches such a page. Every way a
  * document is printed goes through here, and so do the samples the CI hands
  * to Mustang.
+ *
+ * The layout comes with the picture and not out of `content`, which a sheet
+ * of its own has none of.
  */
 export async function finishedPrint(
   printed: Uint8Array,
-  paper: Uint8Array | null,
+  paper: PaperUnderPrint | null,
   content: DocumentContent | null,
 ): Promise<Uint8Array> {
   const legalPages = content === null ? [] : legalPagesOf(content)
   const papered =
     paper === null
       ? printed
-      : await withLetterPaper(printed, paper, {
+      : await withLetterPaper(printed, paper.picture, {
+          following: paper.layout.pages === 'first',
           fromMark: content?.lines.some((line) => line.durability !== null)
             ? withoutPaperMark
             : null,

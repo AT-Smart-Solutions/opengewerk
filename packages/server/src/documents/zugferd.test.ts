@@ -12,7 +12,12 @@ import {
   PDFRawStream,
   PDFStream,
 } from '@cantoo/pdf-lib'
-import type { DocumentContent, FileId } from '@opengewerk/domain'
+import {
+  defaultLetterPaperLayout,
+  type DocumentContent,
+  type FileId,
+  type LetterPaperLayout,
+} from '@opengewerk/domain'
 import { describe, expect, it } from 'vitest'
 import { readRendererConfiguration, rendererFor } from '@opengewerk/platform-server'
 
@@ -187,9 +192,14 @@ function fadingLogo(): Uint8Array {
 /**
  * An invoice of more than one page on a letter paper (#1411), once for every
  * way a picture goes into the PDF: a PNG as it is, a PNG with transparency,
- * laid out anew, and a JPEG.
+ * laid out anew, and a JPEG. And once with every setting of the layout away
+ * from what it starts with.
  */
-function onLetterPaper(picture: Buffer, mediaType: string): DocumentContent {
+function onLetterPaper(
+  picture: Buffer,
+  mediaType: string,
+  layout: LetterPaperLayout,
+): DocumentContent {
   return {
     ...longInvoice,
     issuer: {
@@ -198,7 +208,7 @@ function onLetterPaper(picture: Buffer, mediaType: string): DocumentContent {
         fileId: 'papier' as FileId,
         sha256: createHash('sha256').update(picture).digest('hex'),
         mediaType,
-        layout: { version: 1, followingPagesTopMm: 45 },
+        layout,
       },
     },
   }
@@ -243,11 +253,22 @@ describe.runIf(process.env['ZUGFERD_SAMPLES_DIR'])('the ZUGFeRD PDFs of the samp
         { name: 'png', mediaType: 'image/png', paper: pngPicture() },
         { name: 'png-transparent', mediaType: 'image/png', paper: pngPicture({ colour: 6 }) },
         { name: 'jpeg', mediaType: 'image/jpeg', paper: jpegPicture() },
-      ].map(({ name, mediaType, paper }) => ({
+        {
+          name: 'first-page',
+          mediaType: 'image/png',
+          paper: pngPicture(),
+          layout: {
+            ...defaultLetterPaperLayout,
+            pages: 'first' as const,
+            senderLine: false,
+            footerRaiseMm: 8,
+          },
+        },
+      ].map(({ name, mediaType, paper, layout = defaultLetterPaperLayout }) => ({
         name: `letter-paper-${name}`,
-        content: onLetterPaper(paper, mediaType),
+        content: onLetterPaper(paper, mediaType, layout),
         logo: null,
-        paper,
+        paper: { picture: paper, layout },
       })),
     ]
 

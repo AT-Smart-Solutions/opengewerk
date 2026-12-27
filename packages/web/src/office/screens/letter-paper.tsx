@@ -1,12 +1,18 @@
 import {
   followingPagesTopProblem,
   followingPagesTopRange,
+  footerRaiseProblem,
+  footerRaiseRange,
   largestLetterPaper,
   largestLetterPaperBytes,
+  type LetterPaperLayout,
+  letterPaperLayoutVersion,
   letterPaperMediaTypes,
+  type LetterPaperPages,
+  sameLetterPaperLayout,
   smallestLetterPaper,
 } from '@opengewerk/domain'
-import { Button, Confirm, Field, Panel } from '@opengewerk/platform-web'
+import { Button, Choice, Confirm, Field, Panel } from '@opengewerk/platform-web'
 import { RequestRefused } from '@opengewerk/platform-web/sync'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { Check, Eye, Upload } from 'lucide-react'
@@ -32,22 +38,30 @@ function saidWhy(error: unknown, fallback: string): string {
 
 type Question = 'activate' | 'discard' | 'remove'
 
-/** What each button that decides something asks before it does. */
-const questions: Readonly<
+/** On which pages a letter paper lies, inside a sentence. */
+const onPages: Readonly<Record<LetterPaperPages, string>> = {
+  all: 'auf jeder Seite',
+  first: 'auf Seite 1',
+}
+
+/** What each button that decides something asks before it does, about a draft on these pages. */
+const questionsOn = (
+  pages: LetterPaperPages,
+): Readonly<
   Record<Question, { title: string; confirm: string; text: string; tone: 'primary' | 'danger' }>
-> = {
+> => ({
   activate: {
     title: 'Briefpapier aktivieren?',
     confirm: 'Aktivieren',
     text:
-      'Alle Belege, die ab jetzt festgeschrieben werden, tragen es auf jeder Seite, statt Name ' +
+      `Alle Belege, die ab jetzt festgeschrieben werden, tragen es ${onPages[pages]}, statt Name ` +
       'und Logo. Was schon festgeschrieben ist, bleibt, wie es ist.',
     tone: 'primary',
   },
   discard: {
     title: 'Entwurf verwerfen?',
     confirm: 'Verwerfen',
-    text: 'Das hochgeladene Bild und der eingestellte Raum gehen verloren. An neuen Belegen ändert sich nichts.',
+    text: 'Das Bild und die Einstellungen des Entwurfs gehen verloren. An neuen Belegen ändert sich nichts.',
     tone: 'danger',
   },
   remove: {
@@ -58,15 +72,67 @@ const questions: Readonly<
       'sein Briefpapier.',
     tone: 'danger',
   },
+})
+
+/** The settings as they stand on the screen: the lengths as typed, which may be no number yet. */
+interface Typed {
+  readonly pages: LetterPaperPages
+  readonly top: string
+  readonly senderLine: boolean
+  readonly raise: string
+}
+
+function typedFrom(layout: LetterPaperLayout): Typed {
+  return {
+    pages: layout.pages,
+    top: String(layout.followingPagesTopMm),
+    senderLine: layout.senderLine,
+    raise: String(layout.footerRaiseMm),
+  }
+}
+
+const millimetres = (typed: string) => (/^\d+$/.test(typed.trim()) ? Number(typed) : Number.NaN)
+
+/** What is on the screen as a layout, with why a length is refused beside it. */
+function read(typed: Typed) {
+  const layout: LetterPaperLayout = {
+    version: letterPaperLayoutVersion,
+    pages: typed.pages,
+    followingPagesTopMm: millimetres(typed.top),
+    senderLine: typed.senderLine,
+    footerRaiseMm: millimetres(typed.raise),
+  }
+
+  return {
+    layout,
+    topProblem: followingPagesTopProblem(layout.followingPagesTopMm),
+    raiseProblem: footerRaiseProblem(layout.footerRaiseMm),
+  }
+}
+
+/** Which letter paper the settings belong to: another picture or layout begins them anew. */
+function stateOf(paper: LetterPaperView | null): string {
+  if (paper === null) {
+    return ''
+  }
+
+  const { pages, followingPagesTopMm, senderLine, footerRaiseMm } = paper.layout
+
+  return [paper.sha256, pages, followingPagesTopMm, senderLine, footerRaiseMm].join(' ')
 }
 
 /**
  * The letter paper of the business (#1411): a picture of an A4 page behind
- * every page of a document. What is uploaded or changed is a draft first,
- * with a preview, and in use only once the owner activates it, so that no
- * invoice goes out on something nobody looked at.
+ * every page of a document or behind the first, and how the document is laid
+ * out on it. What is uploaded or changed is a draft first, with a preview, and
+ * in use only once the owner activates it, so that no invoice goes out on
+ * something nobody looked at.
  *
- * Every button sends along the picture and the room that were on the screen;
+ * The preview shows the settings as they stand on the screen, kept or not.
+ * What would go on without them, activating the draft or another picture,
+ * waits until they are kept.
+ *
+ * Every button sends along the picture and the layout it was pressed for;
  * changed by somebody else in the meantime, the server refuses it.
  */
 export function LetterPaperSection({
@@ -80,6 +146,26 @@ export function LetterPaperSection({
   const [trouble, setTrouble] = useState<string | null>(null)
   const [asking, setAsking] = useState<Question | null>(null)
   const picker = useRef<HTMLInputElement>(null)
+
+  const shown = draft ?? active
+  const state = stateOf(shown)
+  // What somebody changed and did not keep yet, and for which letter paper.
+  // Once another one is there, by this person or by somebody else, it is gone.
+  const [edit, setEdit] = useState<{ readonly of: string; readonly typed: Typed | null }>({
+    of: state,
+    typed: null,
+  })
+
+  if (edit.of !== state) {
+    setEdit({ of: state, typed: null })
+  }
+
+  const typed = shown && ((edit.of === state ? edit.typed : null) ?? typedFrom(shown.layout))
+  const onScreen = typed && read(typed)
+  const wrong =
+    onScreen !== null && (onScreen.topProblem !== null || onScreen.raiseProblem !== null)
+  const unkept =
+    shown !== null && onScreen !== null && !sameLetterPaperLayout(onScreen.layout, shown.layout)
 
   const done = {
     onSuccess: (saved: LetterheadView) => {
@@ -100,8 +186,8 @@ export function LetterPaperSection({
 
   const upload = useMutation({ mutationFn: uploadPaper, ...done })
   const layout = useMutation({
-    mutationFn: ({ paper, top }: { paper: LetterPaperView; top: number }) =>
-      changePaperLayout(paper, top),
+    mutationFn: ({ paper, layout }: { paper: LetterPaperView; layout: LetterPaperLayout }) =>
+      changePaperLayout(paper, layout),
     ...done,
   })
   const decide = useMutation({
@@ -112,9 +198,9 @@ export function LetterPaperSection({
   const preview = useMutation({
     // The tab is opened by the press itself and filled later: one opened only
     // after the server answered is one a browser blocks.
-    mutationFn: async (tab: Window | null) => {
+    mutationFn: async ({ tab, layout }: { tab: Window | null; layout: LetterPaperLayout }) => {
       try {
-        const file = await previewPaper()
+        const file = await previewPaper(layout)
 
         if (tab === null) {
           saveFile(file, 'Vorschau Briefpapier.pdf')
@@ -140,9 +226,8 @@ export function LetterPaperSection({
     },
   })
 
-  const shown = draft ?? active
   const busy = upload.isPending || layout.isPending || decide.isPending
-  const question = asking === null ? null : questions[asking]
+  const question = asking === null ? null : questionsOn(draft?.layout.pages ?? 'all')[asking]
 
   return (
     <Panel title="Eigenes Briefpapier" roomy>
@@ -168,8 +253,8 @@ export function LetterPaperSection({
 
       <p className="mb-3 text-[13px] leading-[1.45] text-ink-muted">
         {active
-          ? 'Neue Belege tragen dieses Briefpapier auf jeder Seite, statt Name und Logo.'
-          : 'Eine A4-Seite als Bild, die neue Belege auf jeder Seite tragen, statt Name und Logo. Bis zum Aktivieren ändert sich nichts.'}{' '}
+          ? `Neue Belege tragen dieses Briefpapier ${onPages[active.layout.pages]}, statt Name und Logo.`
+          : `Eine A4-Seite als Bild, die neue Belege ${onPages[draft?.layout.pages ?? 'all']} tragen, statt Name und Logo. Bis zum Aktivieren ändert sich nichts.`}{' '}
         Die Fußzeile mit den Pflichtangaben kommt weiter aus diesem Briefkopf.
       </p>
 
@@ -185,45 +270,66 @@ export function LetterPaperSection({
         ) : null}
 
         <div className="flex min-w-0 flex-1 basis-64 flex-col gap-3">
-          {mayWrite && draft ? (
+          {shown && typed && onScreen ? (
+            <LayoutForm
+              typed={typed}
+              kept={typedFrom(shown.layout)}
+              topProblem={onScreen.topProblem}
+              raiseProblem={onScreen.raiseProblem}
+              unkept={unkept}
+              becomesDraft={draft === null}
+              mayWrite={mayWrite}
+              busy={busy}
+              onType={(next) => {
+                setEdit({ of: state, typed: next })
+              }}
+              onKeep={() => {
+                layout.mutate({ paper: shown, layout: onScreen.layout })
+              }}
+            />
+          ) : null}
+
+          {mayWrite && onScreen ? (
             <div className="flex flex-wrap gap-2">
               <Button
-                tone="primary"
-                icon={Check}
-                disabled={busy}
+                icon={Eye}
+                disabled={preview.isPending || busy || wrong}
                 onClick={() => {
-                  setAsking('activate')
+                  preview.mutate({ tab: window.open('', '_blank'), layout: onScreen.layout })
                 }}
               >
-                Aktivieren
+                {preview.isPending ? 'Vorschau entsteht' : 'Vorschau öffnen'}
               </Button>
-              <Button
-                disabled={busy}
-                onClick={() => {
-                  setAsking('discard')
-                }}
-              >
-                Entwurf verwerfen
-              </Button>
+              {draft ? (
+                <>
+                  <Button
+                    tone="primary"
+                    icon={Check}
+                    disabled={busy || unkept}
+                    onClick={() => {
+                      setAsking('activate')
+                    }}
+                  >
+                    Aktivieren
+                  </Button>
+                  <Button
+                    disabled={busy}
+                    onClick={() => {
+                      setAsking('discard')
+                    }}
+                  >
+                    Entwurf verwerfen
+                  </Button>
+                </>
+              ) : null}
             </div>
           ) : null}
 
           {mayWrite ? (
             <div className="flex flex-wrap gap-2">
-              {shown ? (
-                <Button
-                  icon={Eye}
-                  disabled={preview.isPending || busy}
-                  onClick={() => {
-                    preview.mutate(window.open('', '_blank'))
-                  }}
-                >
-                  {preview.isPending ? 'Vorschau entsteht' : 'Vorschau öffnen'}
-                </Button>
-              ) : null}
               <Button
                 icon={Upload}
-                disabled={busy}
+                disabled={busy || unkept}
                 onClick={() => {
                   picker.current?.click()
                 }}
@@ -252,6 +358,7 @@ export function LetterPaperSection({
                 aria-label="Bild des Briefpapiers"
                 className="sr-only"
                 accept={letterPaperMediaTypes.join(',')}
+                disabled={busy || unkept}
                 onChange={(event) => {
                   const file = event.target.files?.[0]
 
@@ -274,19 +381,6 @@ export function LetterPaperSection({
                 }}
               />
             </div>
-          ) : null}
-
-          {shown ? (
-            <TopOfFollowingPages
-              key={`${shown.sha256} ${String(shown.layout.followingPagesTopMm)}`}
-              paper={shown}
-              becomesDraft={draft === null}
-              mayWrite={mayWrite}
-              busy={busy}
-              onChange={(top) => {
-                layout.mutate({ paper: shown, top })
-              }}
-            />
           ) : null}
 
           <p className="text-[13px] text-ink-muted">
@@ -329,37 +423,69 @@ function Sheet({
   )
 }
 
-/** How far down the text starts from the second page on, with a button of its own to keep it. */
-function TopOfFollowingPages({
-  paper,
+/**
+ * How a document is laid out on the letter paper, all of it kept with one
+ * button. The office sees the same settings and changes none.
+ */
+function LayoutForm({
+  typed,
+  kept,
+  topProblem,
+  raiseProblem,
+  unkept,
   becomesDraft,
   mayWrite,
   busy,
-  onChange,
+  onType,
+  onKeep,
 }: {
-  readonly paper: LetterPaperView
+  readonly typed: Typed
+  readonly kept: Typed
+  readonly topProblem: string | null
+  readonly raiseProblem: string | null
+  /** Something on the screen is not what is kept. */
+  readonly unkept: boolean
   /** The paper is in use: a change makes a draft of it. */
   readonly becomesDraft: boolean
   readonly mayWrite: boolean
   readonly busy: boolean
-  readonly onChange: (top: number) => void
+  readonly onType: (typed: Typed) => void
+  readonly onKeep: () => void
 }) {
-  const kept = String(paper.layout.followingPagesTopMm)
-  const [typed, setTyped] = useState(kept)
-  const top = /^\d+$/.test(typed.trim()) ? Number(typed) : Number.NaN
-  const problem = typed === kept ? null : followingPagesTopProblem(top)
+  const wrong = topProblem !== null || raiseProblem !== null
+  const firstOnly = typed.pages === 'first'
+  // The answer to a change begins the settings anew, and what was typed while it
+  // was on its way would be gone without a word. The lengths are only read and
+  // not disabled, so that the focus stays in the one whose Enter kept them.
+  const fixed = !mayWrite || busy
 
   return (
     <form
-      className="flex flex-col items-start gap-2"
+      className="flex flex-col items-start gap-3"
       onSubmit={(event) => {
         event.preventDefault()
 
-        if (typed !== kept && problem === null) {
-          onChange(top)
+        if (unkept && !wrong && !busy) {
+          onKeep()
         }
       }}
     >
+      <div className="w-full max-w-80">
+        <Choice
+          label="Briefpapier auf"
+          options={[
+            { value: 'all', label: 'Alle Seiten' },
+            { value: 'first', label: 'Nur Seite 1' },
+          ]}
+          value={typed.pages}
+          disabled={fixed}
+          onChange={(pages) => {
+            // The room is locked with the first page alone, and what cannot be
+            // kept could not be put right there any more.
+            onType({ ...typed, pages, top: topProblem === null ? typed.top : kept.top })
+          }}
+        />
+      </div>
       <Field
         label="Raum oben auf Folgeseiten"
         name="followingPagesTopMm"
@@ -367,22 +493,70 @@ function TopOfFollowingPages({
         autoComplete="off"
         numeric
         unit="mm"
-        className="max-w-24"
-        readOnly={!mayWrite}
-        value={typed}
-        problem={problem ?? undefined}
+        className="max-w-24 disabled:border-line disabled:text-disabled"
+        readOnly={fixed}
+        disabled={firstOnly}
+        value={typed.top}
+        problem={topProblem ?? undefined}
         hint={
-          `Ab Seite 2 beginnt der Text so weit unter dem Blattrand, ${String(followingPagesTopRange.from)} bis ${String(followingPagesTopRange.to)} mm.` +
-          (becomesDraft && mayWrite ? ' Eine Änderung wird zuerst ein Entwurf.' : '')
+          firstOnly
+            ? 'Gilt nur mit Briefpapier auf allen Seiten. Ohne es beginnt der Text ab Seite 2 bei 15 mm.'
+            : `Ab Seite 2 beginnt der Text so weit unter dem Blattrand, ${String(followingPagesTopRange.from)} bis ${String(followingPagesTopRange.to)} mm.`
         }
         onChange={(event) => {
-          setTyped(event.target.value)
+          onType({ ...typed, top: event.target.value })
         }}
       />
-      {mayWrite && typed !== kept ? (
-        <Button type="submit" disabled={busy || problem !== null}>
-          Raum übernehmen
-        </Button>
+      <div className="flex w-full max-w-80 flex-col gap-1">
+        <Choice
+          label="Absenderzeile über der Anschrift"
+          options={[
+            { value: 'print', label: 'Drucken' },
+            { value: 'omit', label: 'Weglassen' },
+          ]}
+          value={typed.senderLine ? 'print' : 'omit'}
+          disabled={fixed}
+          onChange={(choice) => {
+            onType({ ...typed, senderLine: choice === 'print' })
+          }}
+        />
+        <p className="text-[13px] leading-[1.4] text-ink-faint">
+          Weglassen, wenn sie schon auf dem Briefpapier steht.
+        </p>
+      </div>
+      <Field
+        label="Fußzeile höher setzen"
+        name="footerRaiseMm"
+        inputMode="numeric"
+        autoComplete="off"
+        numeric
+        unit="mm"
+        className="max-w-24"
+        readOnly={fixed}
+        value={typed.raise}
+        problem={raiseProblem ?? undefined}
+        hint={`${String(footerRaiseRange.from)} mm lässt sie, wo sie ist. Höher setzen, wenn unten ein Balken auf dem Briefpapier steht. Höchstens ${String(footerRaiseRange.to)} mm.`}
+        onChange={(event) => {
+          onType({ ...typed, raise: event.target.value })
+        }}
+      />
+      {mayWrite ? (
+        <>
+          {/* There from the start, so that a reader says it when it fills. */}
+          <p role="status" className="text-[13px] leading-[1.45] text-ink">
+            {unkept
+              ? 'Erst übernehmen: Aktivieren und ein anderes Bild wählen geht, sobald die Einstellungen übernommen sind.' +
+                (wrong ? '' : ' Die Vorschau zeigt sie schon jetzt.')
+              : becomesDraft
+                ? 'Eine Änderung wird zuerst ein Entwurf.'
+                : ''}
+          </p>
+          {unkept ? (
+            <Button type="submit" disabled={busy || wrong}>
+              Einstellungen übernehmen
+            </Button>
+          ) : null}
+        </>
       ) : null}
     </form>
   )

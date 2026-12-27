@@ -420,7 +420,10 @@ export class DocumentFiles {
     content: DocumentContent | null,
     job: (logo: PrintAssets['logo']) => Parameters<Renderer>[0],
   ): Promise<Uint8Array> {
-    const paper = issuer.paper === null ? null : await this.paper(issuer.paper.sha256)
+    const paper =
+      issuer.paper === null
+        ? null
+        : { picture: await this.paper(issuer.paper.sha256), layout: issuer.paper.layout }
     // On a letter paper the logo is part of the picture.
     const logo =
       issuer.logo !== null && paper === null

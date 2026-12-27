@@ -1,9 +1,12 @@
 -- The letter paper of a business (#1411): a picture of an A4 page that lies
--- behind every page of a new document, with how the document is laid out on
+-- behind the pages of a new document, with how the document is laid out on
 -- it. The letterhead holds the one in use and the draft that is not activated
 -- yet, each with its file and its layout together or not at all. The layout is
 -- one record with a version of its own, in millimetres from the edge of the
--- sheet, so that a later version can place the parts of a page freely.
+-- sheet, so that a later version can place the parts of a page freely. It says
+-- which pages the picture lies behind, the room at the top of the following
+-- pages, whether the line with the sender is printed, and how much further up
+-- the footer stands; the check holds each of them.
 --
 -- **Kept for good.** A document names its letter paper by a value in its
 -- content, as it names its logo. `application_file_named_by_a_value` (0140)
@@ -21,12 +24,20 @@ ALTER TABLE "letterheads" ADD CONSTRAINT "letterheads_paper_draft_in_tenant" FOR
 CREATE INDEX "document_snapshots_paper" ON "document_snapshots" USING btree ("tenant_id",("content" #>> '{issuer,paper,sha256}'));--> statement-breakpoint
 ALTER TABLE "letterheads" ADD CONSTRAINT "letterheads_paper_whole" CHECK (("letterheads"."paper_file_id" IS NULL AND "letterheads"."paper_layout" IS NULL) OR ("letterheads"."paper_file_id" IS NOT NULL AND coalesce(
     "letterheads"."paper_layout" -> 'version' = '1'::jsonb
+    AND "letterheads"."paper_layout" -> 'pages' IN ('"all"'::jsonb, '"first"'::jsonb)
     AND "letterheads"."paper_layout" -> 'followingPagesTopMm' >= '15'::jsonb
-    AND "letterheads"."paper_layout" -> 'followingPagesTopMm' <= '80'::jsonb, false)));--> statement-breakpoint
+    AND "letterheads"."paper_layout" -> 'followingPagesTopMm' <= '80'::jsonb
+    AND "letterheads"."paper_layout" -> 'senderLine' IN ('true'::jsonb, 'false'::jsonb)
+    AND "letterheads"."paper_layout" -> 'footerRaiseMm' >= '0'::jsonb
+    AND "letterheads"."paper_layout" -> 'footerRaiseMm' <= '20'::jsonb, false)));--> statement-breakpoint
 ALTER TABLE "letterheads" ADD CONSTRAINT "letterheads_paper_draft_whole" CHECK (("letterheads"."paper_draft_file_id" IS NULL AND "letterheads"."paper_draft_layout" IS NULL) OR ("letterheads"."paper_draft_file_id" IS NOT NULL AND coalesce(
     "letterheads"."paper_draft_layout" -> 'version' = '1'::jsonb
+    AND "letterheads"."paper_draft_layout" -> 'pages' IN ('"all"'::jsonb, '"first"'::jsonb)
     AND "letterheads"."paper_draft_layout" -> 'followingPagesTopMm' >= '15'::jsonb
-    AND "letterheads"."paper_draft_layout" -> 'followingPagesTopMm' <= '80'::jsonb, false)));--> statement-breakpoint
+    AND "letterheads"."paper_draft_layout" -> 'followingPagesTopMm' <= '80'::jsonb
+    AND "letterheads"."paper_draft_layout" -> 'senderLine' IN ('true'::jsonb, 'false'::jsonb)
+    AND "letterheads"."paper_draft_layout" -> 'footerRaiseMm' >= '0'::jsonb
+    AND "letterheads"."paper_draft_layout" -> 'footerRaiseMm' <= '20'::jsonb, false)));--> statement-breakpoint
 CREATE OR REPLACE FUNCTION "application_file_named_by_a_value"(p_tenant uuid, p_hash text) RETURNS boolean
 	LANGUAGE sql
 	STABLE

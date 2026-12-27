@@ -4,13 +4,21 @@ Was auf jedem Beleg oben und unten steht: Name und Anschrift des Betriebs, Logo,
 
 ## Eigenes Briefpapier
 
-Statt Name und Logo können neue Belege auf dem Briefpapier des Betriebs erscheinen, randlos auf jeder Seite. Das Briefpapier ist ein Bild einer ganzen A4-Seite, als PNG oder JPEG, im Hochformat und höchstens 2 MB groß. Am besten passen 2480 × 3508 Pixel, das sind 300 dpi. Exportieren Sie das Bild in sRGB: Andere Farbprofile wertet OpenGewerk nicht aus, die Farben sähen dann anders aus, und Bilder in Druckfarben (CMYK) nimmt es nicht an.
+Statt Name und Logo können neue Belege auf dem Briefpapier des Betriebs erscheinen, randlos, auf jeder Seite oder nur auf der ersten. Das Briefpapier ist ein Bild einer ganzen A4-Seite, als PNG oder JPEG, im Hochformat und höchstens 2 MB groß. Am besten passen 2480 × 3508 Pixel, das sind 300 dpi. Exportieren Sie das Bild in sRGB: Andere Farbprofile wertet OpenGewerk nicht aus, die Farben sähen dann anders aus, und Bilder in Druckfarben (CMYK) nimmt es nicht an.
 
 1. **Briefpapier wählen.** Das Bild ist zuerst ein Entwurf, an den Belegen ändert sich noch nichts.
-2. **Vorschau öffnen.** Sie zeigt einen erfundenen Beleg mit mehreren Seiten, mit Ihrem Briefkopf in der Fußzeile.
-3. **Raum oben auf Folgeseiten** einstellen, zwischen 15 und 80 mm, damit ab Seite 2 kein Text über Ihrem Logo steht, und die Vorschau noch einmal ansehen.
-4. **Aktivieren.** Ab jetzt trägt jeder Beleg das Briefpapier, der festgeschrieben wird.
+2. **Einstellen**, wie der Beleg auf Ihr Briefpapier passt, siehe unten.
+3. **Vorschau öffnen.** Sie zeigt einen erfundenen Beleg mit mehreren Seiten, mit Ihrem Briefkopf in der Fußzeile und mit den Einstellungen, wie sie gerade auf dem Bildschirm stehen. Ändern und ansehen geht so oft, bis es passt.
+4. **Einstellungen übernehmen.** Erst danach lässt sich der Entwurf aktivieren oder ein anderes Bild wählen.
+5. **Aktivieren.** Ab jetzt trägt jeder Beleg das Briefpapier, der festgeschrieben wird.
 
-Lassen Sie auf dem Bild unten Platz: Die Fußzeile mit Anschrift, Steuernummer und Bankverbindung druckt OpenGewerk weiter selbst, damit die Pflichtangaben auf jedem Beleg stimmen. Auch die kleine Absenderzeile über der Anschrift druckt es selbst.
+Das können Sie einstellen:
 
-Ein anderes Bild oder ein anderer Raum ist wieder zuerst ein Entwurf, und bis zum Aktivieren gilt das bisherige Briefpapier. Entfernen Sie es, tragen neue Belege oben wieder Name und Logo. Was schon festgeschrieben ist, behält das Briefpapier, mit dem es festgeschrieben wurde. Die amtliche Mitteilung zur Gewährleistung und die Kennzeichnung einer Haltbarkeitsgarantie stehen immer ohne Briefpapier im PDF.
+- **Briefpapier auf:** Alle Seiten oder nur Seite 1. Bei „Nur Seite 1“ sind die Folgeseiten weiß, auch die mit Belehrungen, und ihr Text beginnt 15 mm unter dem Blattrand.
+- **Raum oben auf Folgeseiten:** 15 bis 80 mm, damit ab Seite 2 kein Text über Ihrem Logo steht. Das gilt nur, wenn das Briefpapier auf allen Seiten liegt.
+- **Absenderzeile über der Anschrift:** Weglassen, wenn sie schon auf dem Briefpapier steht. Die Anschrift des Kunden bleibt an ihrem Platz im Fenster des Umschlags.
+- **Fußzeile höher setzen:** 0 bis 20 mm, wenn unten ein Balken auf dem Briefpapier steht. Der Text auf jeder Seite endet dann entsprechend früher.
+
+Die Fußzeile mit Anschrift, Steuernummer und Bankverbindung druckt OpenGewerk immer selbst, damit die Pflichtangaben auf jedem Beleg stimmen. Lassen Sie auf dem Bild unten dafür Platz.
+
+Ein anderes Bild oder eine geänderte Einstellung ist wieder zuerst ein Entwurf, und bis zum Aktivieren gilt das bisherige Briefpapier. Ein anderes Bild übernimmt die Einstellungen. Entfernen Sie es, tragen neue Belege oben wieder Name und Logo. Was schon festgeschrieben ist, behält das Briefpapier und die Einstellungen, mit denen es festgeschrieben wurde. Die amtliche Mitteilung zur Gewährleistung und die Kennzeichnung einer Haltbarkeitsgarantie stehen immer ohne Briefpapier im PDF.

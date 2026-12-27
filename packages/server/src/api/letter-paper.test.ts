@@ -14,6 +14,7 @@ import {
 } from '@cantoo/pdf-lib'
 import type { INestApplication } from '@nestjs/common'
 import { Test } from '@nestjs/testing'
+import { defaultLetterPaperLayout, type LetterPaperLayout } from '@opengewerk/domain'
 import {
   Database,
   type FileScanner,
@@ -119,7 +120,7 @@ const root = '/settings/letterhead/paper'
 
 interface Paper {
   readonly sha256: string
-  readonly layout: { readonly version: number; readonly followingPagesTopMm: number }
+  readonly layout: LetterPaperLayout
 }
 
 interface Papers {
@@ -143,35 +144,71 @@ async function papers(who = owner()): Promise<Papers> {
   return (answer.body as { paper: Papers }).paper
 }
 
-const seenOf = (paper: Paper) => ({
-  seen: { sha256: paper.sha256, followingPagesTopMm: paper.layout.followingPagesTopMm },
+const seenOf = ({ sha256, layout }: Paper) => ({ seen: { sha256, layout } })
+
+/** A layout with what a letter paper starts with where nothing else is said. */
+const laidOut = (layout: Partial<LetterPaperLayout> = {}): LetterPaperLayout => ({
+  ...defaultLetterPaperLayout,
+  ...layout,
 })
 
-const seenAt = (picture: Uint8Array, top = 45) => ({
-  seen: { sha256: hashOf(picture), followingPagesTopMm: top },
+const seenAt = (picture: Uint8Array, layout: Partial<LetterPaperLayout> = {}) => ({
+  seen: { sha256: hashOf(picture), layout: laidOut(layout) },
 })
 
 function decide(what: 'activate' | 'discard' | 'remove', body: object, who = owner()) {
   return http().post(`${root}/${what}`).set('x-test-identity', who).send(body)
 }
 
-function setTop(top: unknown, body: object, who = owner()) {
+function setLayout(layout: unknown, body: object, who = owner()) {
   return http()
     .put(`${root}/layout`)
     .set('x-test-identity', who)
-    .send({ ...body, followingPagesTopMm: top })
+    .send({ ...body, layout })
 }
 
-function preview(who = owner()) {
-  return http().get(`${root}/preview`).set('x-test-identity', who).buffer(true).parse(binary)
+function setTop(top: unknown, body: object, who = owner()) {
+  return setLayout({ ...defaultLetterPaperLayout, followingPagesTopMm: top }, body, who)
 }
 
-async function use(picture: Buffer): Promise<void> {
+/** With `query` as it stands behind the question mark of the address. */
+function preview(who = owner(), query = '') {
+  return http()
+    .get(`${root}/preview${query}`)
+    .set('x-test-identity', who)
+    .buffer(true)
+    .parse(binary)
+}
+
+const previewOf = (layout: unknown) =>
+  preview(owner(), `?layout=${encodeURIComponent(JSON.stringify(layout))}`)
+
+/** Puts a picture to use, laid out as its draft starts out or as said. */
+async function use(picture: Buffer, layout?: Partial<LetterPaperLayout>): Promise<void> {
   await upload(picture).expect(200)
-  await decide(
-    'activate',
-    seenAt(picture, (await papers()).draft?.layout.followingPagesTopMm),
-  ).expect(200)
+
+  if (layout) {
+    await setLayout(laidOut(layout), seenOf((await papers()).draft as Paper)).expect(200)
+  }
+
+  await decide('activate', seenOf((await papers()).draft as Paper)).expect(200)
+}
+
+/** What a print says about the layout: the rules for the page, the sender, the footer, the margins. */
+const layoutOf = (job: PrintJob | undefined) => ({
+  pages: job?.html.match(/@page[^}]*\}/g),
+  sender: job?.html.includes('.sender { visibility: hidden; }'),
+  footer: job?.footerHtml,
+  margin: job?.margin,
+})
+
+/** Every setting away from what a letter paper starts with. */
+const elsewhere: LetterPaperLayout = {
+  version: 1,
+  pages: 'first',
+  followingPagesTopMm: 52,
+  senderLine: false,
+  footerRaiseMm: 8,
 }
 
 const messageOf = (answer: { body: unknown }) =>
@@ -318,7 +355,13 @@ describe('a letter paper somebody uploads', () => {
         sha256: hashOf(picture),
         mediaType: type,
         sizeBytes: picture.byteLength,
-        layout: { version: 1, followingPagesTopMm: 45 },
+        layout: {
+          version: 1,
+          pages: 'all',
+          followingPagesTopMm: 45,
+          senderLine: true,
+          footerRaiseMm: 0,
+        },
       },
     })
 
@@ -347,7 +390,11 @@ describe('a letter paper somebody uploads', () => {
     await decide('remove', seen, office()).expect(403)
     await preview(office()).expect(403)
 
-    expect((await papers(office())).draft?.sha256).toBe(hashOf(pictureA))
+    // The office sees every setting, and may set none.
+    expect((await papers(office())).draft).toMatchObject({
+      sha256: hashOf(pictureA),
+      layout: defaultLetterPaperLayout,
+    })
     expect(await papers(owner(south.id))).toEqual({ active: null, draft: null })
     await http().get(`${root}/draft`).set('x-test-identity', owner(south.id)).expect(404)
     await http().get(`${root}/anderes`).set('x-test-identity', owner()).expect(404)
@@ -432,9 +479,11 @@ describe('the states of a letter paper', () => {
     await upload(pictureB).expect(200)
     await setTop(60, seenAt(pictureB)).expect(200)
     // Of a draft alone there is nothing to take out of use.
-    await decide('remove', seenAt(pictureB, 60)).expect(409)
+    await decide('remove', seenAt(pictureB, { followingPagesTopMm: 60 })).expect(409)
 
-    const answer = await decide('activate', seenAt(pictureB, 60)).expect(200)
+    const answer = await decide('activate', seenAt(pictureB, { followingPagesTopMm: 60 })).expect(
+      200,
+    )
 
     expect((answer.body as { paper: Papers }).paper).toMatchObject({
       active: { sha256: hashOf(pictureB), layout: { version: 1, followingPagesTopMm: 60 } },
@@ -442,20 +491,48 @@ describe('the states of a letter paper', () => {
     })
 
     // Nothing to activate or to drop any more.
-    await decide('activate', seenAt(pictureB, 60)).expect(409)
-    await decide('discard', seenAt(pictureB, 60)).expect(409)
+    await decide('activate', seenAt(pictureB, { followingPagesTopMm: 60 })).expect(409)
+    await decide('discard', seenAt(pictureB, { followingPagesTopMm: 60 })).expect(409)
   })
 
   it('take the room of the paper in use over to a new picture', async () => {
     await upload(pictureA).expect(200)
     await setTop(70, seenAt(pictureA)).expect(200)
-    await decide('activate', seenAt(pictureA, 70)).expect(200)
+    await decide('activate', seenAt(pictureA, { followingPagesTopMm: 70 })).expect(200)
     await upload(pictureB).expect(200)
 
     expect(await papers()).toMatchObject({
       active: { sha256: hashOf(pictureA), layout: { followingPagesTopMm: 70 } },
       draft: { sha256: hashOf(pictureB), layout: { followingPagesTopMm: 70 } },
     })
+  })
+
+  it('take the layout of the draft over to the picture that takes its place', async () => {
+    await use(pictureA, { followingPagesTopMm: 70 })
+    await upload(pictureA).expect(200)
+    await setLayout(elsewhere, seenAt(pictureA, { followingPagesTopMm: 70 })).expect(200)
+    await upload(pictureB).expect(200)
+
+    expect(await papers()).toMatchObject({
+      active: { sha256: hashOf(pictureA), layout: laidOut({ followingPagesTopMm: 70 }) },
+      draft: { sha256: hashOf(pictureB), layout: elsewhere },
+    })
+  })
+
+  it('keep the room while the paper is on the first page alone, for when it is on all again', async () => {
+    await upload(pictureA).expect(200)
+
+    const wide = { followingPagesTopMm: 52 }
+
+    await setLayout(laidOut(wide), seenAt(pictureA)).expect(200)
+    await setLayout(laidOut({ ...wide, pages: 'first' }), seenAt(pictureA, wide)).expect(200)
+    expect((await papers()).draft?.layout).toEqual(laidOut({ ...wide, pages: 'first' }))
+    await preview().expect(200)
+    expect(jobs.at(-1)?.html).toContain('@page { margin: 15mm')
+
+    await setLayout(laidOut(wide), seenAt(pictureA, { ...wide, pages: 'first' })).expect(200)
+    await preview().expect(200)
+    expect(jobs.at(-1)?.html).toContain('@page { margin: 52mm')
   })
 
   it('make a draft of the paper in use when its room is changed', async () => {
@@ -489,8 +566,84 @@ describe('the states of a letter paper', () => {
     }
 
     await setTop(15, seenAt(pictureA)).expect(200)
-    await setTop(80, seenAt(pictureA, 15)).expect(200)
+    await setTop(80, seenAt(pictureA, { followingPagesTopMm: 15 })).expect(200)
     expect((await papers()).draft?.layout.followingPagesTopMm).toBe(80)
+  })
+
+  it('take a layout that is whole and nothing else, with a sentence for what is wrong', async () => {
+    await upload(pictureA).expect(200)
+
+    const without = (field: keyof LetterPaperLayout) =>
+      Object.fromEntries(Object.entries(elsewhere).filter(([name]) => name !== field))
+
+    for (const [layout, sentence] of [
+      ...[-1, 21, 4.5, 'viel', '', null, true].map((raise) => [
+        { ...elsewhere, footerRaiseMm: raise },
+        '0 bis 20 mm',
+      ]),
+      [{ ...elsewhere, pages: 'last' }, 'nur auf Seite 1'],
+      [{ ...elsewhere, senderLine: 'nein' }, 'Absenderzeile'],
+      [{ ...elsewhere, version: 2 }, 'Fassung'],
+      [without('version'), 'Fassung'],
+      [without('pages'), 'nur auf Seite 1'],
+      [without('followingPagesTopMm'), 'zwischen 15 und 80 mm'],
+      [without('senderLine'), 'Absenderzeile'],
+      [without('footerRaiseMm'), '0 bis 20 mm'],
+      [undefined, 'fehlen'],
+      ['viel', 'fehlen'],
+    ] as [unknown, string][]) {
+      const refused = await setLayout(layout, seenAt(pictureA)).expect(400)
+
+      expect(messageOf(refused), JSON.stringify(layout)).toContain(sentence)
+    }
+
+    expect((await papers()).draft?.layout).toEqual(defaultLetterPaperLayout)
+
+    // What it does not know is not kept.
+    await setLayout({ ...elsewhere, mehr: 'davon' }, seenAt(pictureA)).expect(200)
+    expect((await papers()).draft?.layout).toEqual(elsewhere)
+
+    for (const footerRaiseMm of [0, 20]) {
+      await setLayout(
+        { ...elsewhere, footerRaiseMm },
+        seenOf((await papers()).draft as Paper),
+      ).expect(200)
+    }
+  })
+
+  it.each([
+    ['pages', 'first'],
+    ['followingPagesTopMm', 46],
+    ['senderLine', false],
+    ['footerRaiseMm', 1],
+  ] as const)('change nothing when only %s is another by now', async (field, value) => {
+    await use(pictureA)
+    await upload(pictureB).expect(200)
+
+    const old = { active: seenAt(pictureA), draft: seenAt(pictureB) }
+    const now = laidOut({ [field]: value })
+
+    // Somebody else changes this one setting of both.
+    await admin.query(
+      'update letterheads set paper_layout = $1, paper_draft_layout = $1 where tenant_id = $2',
+      [JSON.stringify(now), north.id],
+    )
+
+    for (const answer of [
+      await decide('activate', old.draft),
+      await decide('discard', old.draft),
+      await setLayout(elsewhere, old.draft),
+      await decide('remove', old.active),
+    ]) {
+      expect(answer.status).toBe(409)
+      expect(messageOf(answer)).toContain('inzwischen geändert')
+    }
+
+    expect(await papers()).toMatchObject({
+      active: { sha256: hashOf(pictureA), layout: now },
+      draft: { sha256: hashOf(pictureB), layout: now },
+    })
+    await decide('activate', seenAt(pictureB, now)).expect(200)
   })
 
   it('change only for what was on the screen', async () => {
@@ -507,7 +660,7 @@ describe('the states of a letter paper', () => {
       await decide('discard', seen),
       await setTop(50, seen),
       // The picture is right, the room is not.
-      await decide('activate', seenAt(pictureB, 50)),
+      await decide('activate', seenAt(pictureB, { followingPagesTopMm: 50 })),
       await decide('remove', seenAt(pictureB)),
     ]) {
       expect(answer.status).toBe(409)
@@ -515,33 +668,70 @@ describe('the states of a letter paper', () => {
     }
 
     await decide('activate', {}).expect(400)
+    // The picture without the layout is not what was on the screen either.
+    await decide('activate', { seen: { sha256: hashOf(pictureB) } }).expect(400)
     expect(await papers()).toMatchObject({
       active: { sha256: hashOf(pictureA), layout: { followingPagesTopMm: 45 } },
       draft: { sha256: hashOf(pictureB), layout: { followingPagesTopMm: 45 } },
     })
   })
 
-  it('are held by the database: a picture with its layout, or neither', async () => {
-    await upload(pictureA).expect(200)
+  it.each([
+    ['paper', 'letterheads_paper_whole'],
+    ['paper_draft', 'letterheads_paper_draft_whole'],
+  ])(
+    'are held by the database: %s with its whole layout, or neither',
+    async (which, constraint) => {
+      await use(pictureA)
+      await upload(pictureA).expect(200)
 
-    for (const change of [
-      'paper_draft_layout = null',
-      'paper_draft_file_id = null',
-      `paper_draft_layout = '{}'`,
-      `paper_draft_layout = '{"version": 1, "followingPagesTopMm": 14}'`,
-      `paper_draft_layout = '{"version": 1, "followingPagesTopMm": 81}'`,
-      `paper_draft_layout = '{"version": 1, "followingPagesTopMm": "45"}'`,
-      `paper_draft_layout = '{"version": 1, "followingPagesTopMm": true}'`,
-      `paper_draft_layout = '{"version": 2, "followingPagesTopMm": 45}'`,
-      `paper_draft_layout = '{"followingPagesTopMm": 45}'`,
-      `paper_draft_layout = 'null'`,
-    ]) {
-      await expect(
-        admin.query(`update letterheads set ${change} where tenant_id = $1`, [north.id]),
-        change,
-      ).rejects.toThrow('letterheads_paper_draft_whole')
-    }
-  })
+      const set = (layout: unknown) =>
+        admin.query(`update letterheads set ${which}_layout = $1::jsonb where tenant_id = $2`, [
+          JSON.stringify(layout),
+          north.id,
+        ])
+
+      // Each wrong one is off in one field from a layout that is taken.
+      for (const fine of [
+        elsewhere,
+        defaultLetterPaperLayout,
+        { ...elsewhere, followingPagesTopMm: 15, footerRaiseMm: 0 },
+        { ...elsewhere, followingPagesTopMm: 80, footerRaiseMm: 20 },
+      ]) {
+        await set(fine)
+      }
+
+      const wrong: Readonly<Record<keyof LetterPaperLayout, readonly unknown[]>> = {
+        version: [2, '1', null],
+        pages: ['last', null, 1, true],
+        followingPagesTopMm: [14, 81, '45', null, true],
+        senderLine: ['true', 1, null],
+        footerRaiseMm: [-1, 21, '8', null, true],
+      }
+
+      for (const [field, values] of Object.entries(wrong)) {
+        const { [field as keyof LetterPaperLayout]: _, ...without } = elsewhere
+
+        for (const layout of [
+          without,
+          ...values.map((value) => ({ ...elsewhere, [field]: value })),
+        ]) {
+          await expect(set(layout), JSON.stringify(layout)).rejects.toThrow(`"${constraint}"`)
+        }
+      }
+
+      for (const change of [`${which}_layout = null`, `${which}_file_id = null`]) {
+        await expect(
+          admin.query(`update letterheads set ${change} where tenant_id = $1`, [north.id]),
+          change,
+        ).rejects.toThrow(`"${constraint}"`)
+      }
+
+      for (const layout of [{}, null, [], 'viel']) {
+        await expect(set(layout), JSON.stringify(layout)).rejects.toThrow(`"${constraint}"`)
+      }
+    },
+  )
 })
 
 describe('the preview', () => {
@@ -572,6 +762,86 @@ describe('the preview', () => {
     expect(await printedOn(await issued())).toEqual([2480, 2480])
   })
 
+  it('shows settings nobody kept yet, and the document looks the same once they are in use', async () => {
+    const count = async () =>
+      (await admin.query<{ n: number }>('select count(*)::int as n from files')).rows[0]?.n
+
+    await use(pictureA)
+    await upload(pictureB).expect(200)
+
+    const [before, files] = [await papers(), await count()]
+    const shown = await widths((await previewOf(elsewhere).expect(200)).body as Buffer)
+    const previewed = layoutOf(jobs.at(-1))
+
+    expect(shown).toEqual([2481, null])
+    expect(previewed).toMatchObject({
+      pages: [
+        '@page { margin: 15mm 20mm 40mm 20mm; }',
+        '@page :first { margin-top: 15mm; }',
+        '@page without-paper { margin-top: 15mm; }',
+      ],
+      sender: true,
+      margin: { bottom: '40mm' },
+    })
+    expect(previewed.footer).toContain('padding: 3mm 20mm 8mm;')
+
+    // Nothing of it is kept, and a document of now knows nothing of it.
+    expect(await papers()).toEqual(before)
+    expect(await count()).toBe(files)
+    expect(await printedOn(await issued())).toEqual([2480, 2480])
+    expect(layoutOf(jobs.at(-1))).toMatchObject({ sender: false, margin: { bottom: '32mm' } })
+
+    await setLayout(elsewhere, seenAt(pictureB)).expect(200)
+    await decide('activate', seenAt(pictureB, elsewhere)).expect(200)
+    expect(await printedOn(await issued())).toEqual(shown)
+    expect(layoutOf(jobs.at(-1))).toEqual(previewed)
+  })
+
+  it('refuses settings it cannot read or that are out of bounds, before it takes the place of one', async () => {
+    await upload(pictureA).expect(200)
+
+    const printed = jobs.length
+    const whole = encodeURIComponent(JSON.stringify(elsewhere))
+    const refuseAll = async () => {
+      for (const [query, sentence] of [
+        ['?layout={', 'nicht lesbar'],
+        ['?layout=', 'nicht lesbar'],
+        [`?layout=${whole}&layout=${whole}`, 'nicht lesbar'],
+        ['?layout=null', 'fehlen'],
+        ['?layout=45', 'fehlen'],
+        [
+          `?layout=${encodeURIComponent(JSON.stringify({ ...elsewhere, footerRaiseMm: 21 }))}`,
+          '0 bis 20 mm',
+        ],
+        [
+          `?layout=${encodeURIComponent(JSON.stringify({ ...elsewhere, pages: 'last' }))}`,
+          'nur auf Seite 1',
+        ],
+      ] as const) {
+        expect(messageOf(await preview(owner(), query).expect(400)), query).toContain(sentence)
+      }
+    }
+
+    await refuseAll()
+    expect(jobs).toHaveLength(printed)
+
+    // Also while another is on its way, which has the one place there is.
+    renderer = 'held'
+
+    const first = previewOf(elsewhere).then((answer) => answer.status)
+
+    await vi.waitFor(async () => {
+      expect((await previewOf(elsewhere)).status).toBe(503)
+    })
+    await refuseAll()
+    renderer = 'working'
+    await vi.waitFor(async () => {
+      release()
+      expect(await Promise.race([first, new Promise((done) => setTimeout(done, 20))])).toBe(200)
+    })
+    await previewOf(elsewhere).expect(200)
+  })
+
   it('says why there is none while the renderer is missing or busy with one, and the draft stays', async () => {
     await upload(pictureA).expect(200)
 
@@ -597,6 +867,44 @@ describe('the preview', () => {
 })
 
 describe('a document', () => {
+  it('knows nothing of the settings of a draft while no letter paper is in use', async () => {
+    const id = await issued()
+
+    await pdfOf(id).expect(200)
+
+    const plain = jobs.at(-1)
+
+    await upload(pictureA).expect(200)
+    await setLayout(elsewhere, seenAt(pictureA)).expect(200)
+    expect(await printedOn(await issued())).toEqual([null, null])
+    expect(layoutOf(jobs.at(-1))).toEqual(layoutOf(plain))
+    expect(jobs.at(-1)?.html).not.toContain('@page')
+  })
+
+  it('keeps all settings of the day it was issued, printed before they change or after', async () => {
+    await use(pictureA, elsewhere)
+
+    const [printed, waiting] = [await issued(), await issued()]
+    const kept = (await pdfOf(printed).expect(200)).body as Buffer
+    const then = layoutOf(jobs.at(-1))
+
+    await setLayout(
+      laidOut({ followingPagesTopMm: 60, footerRaiseMm: 20 }),
+      seenAt(pictureA, elsewhere),
+    ).expect(200)
+    await decide('activate', seenOf((await papers()).draft as Paper)).expect(200)
+
+    // Printed for the first time only now.
+    expect(await printedOn(waiting)).toEqual([2480, null])
+    expect(layoutOf(jobs.at(-1))).toEqual(then)
+    expect(Buffer.compare((await pdfOf(printed).expect(200)).body as Buffer, kept)).toBe(0)
+
+    // And one of now goes by all four of today.
+    expect(await printedOn(await issued())).toEqual([2480, 2480])
+    expect(layoutOf(jobs.at(-1))).toMatchObject({ sender: false, margin: { bottom: '52mm' } })
+    expect(jobs.at(-1)?.html).toContain('@page { margin: 60mm 20mm 52mm 20mm; }')
+  })
+
   it('keeps name and logo until the draft is activated, and has them back once the paper goes', async () => {
     await upload(pictureA).expect(200)
     expect(await printedOn(await issued())).toEqual([null, null])
@@ -910,6 +1218,31 @@ describe('the instructions', () => {
       .expect(200)
 
     expect(await widths(sheet.body as Buffer)).toEqual([2480, 2480])
+  })
+
+  it('are a print of their own, whose first page has the paper that is on the first alone', async () => {
+    await use(pictureA, elsewhere)
+
+    const id = await issued({ kind: 'quote', serviceFrom: null, serviceUntil: null })
+    const call = await http()
+      .post('/jobs')
+      .set('x-test-identity', office())
+      .send({ customerId, kind: 'service', designation: 'Sicherung fällt' })
+      .expect(201)
+
+    for (const address of [
+      `/documents/${id}/instructions/3/pdf`,
+      `/jobs/${(call.body as { id: string }).id}/instructions/pdf`,
+    ]) {
+      const sheet = await http()
+        .get(address)
+        .set('x-test-identity', office())
+        .buffer(true)
+        .parse(binary)
+        .expect(200)
+
+      expect(await widths(sheet.body as Buffer)).toEqual([2480, null])
+    }
   })
 
   it('of a service call are on it as well, printed and by mail', async () => {

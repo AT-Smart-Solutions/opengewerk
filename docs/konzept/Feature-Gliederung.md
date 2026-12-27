@@ -253,7 +253,7 @@ Ein Gesetzesupdate ist ein neuer Regeldatensatz mit Gültigkeitsbeginn, kein Rel
 - Dauerrechnung (Wartungsverträge)
 
 **Gestaltung**
-- Eigenes Briefpapier: Der Betrieb lädt eine A4-Seite als Bild hoch, prüft sie in einer Vorschau und aktiviert sie. Neue Belege tragen es dann randlos hinter jeder Seite, statt Name und Logo, auch das ZUGFeRD-PDF. Wie viel Raum auf Folgeseiten oben frei bleibt, stellt er ein. Ein festgeschriebener Beleg behält das Briefpapier, mit dem er festgeschrieben wurde. Die Pflichtangaben kommen weiter aus den Stammdaten, und amtliche Seiten bleiben ohne Briefpapier ⚖
+- Eigenes Briefpapier: Der Betrieb lädt eine A4-Seite als Bild hoch, prüft sie in einer Vorschau und aktiviert sie. Neue Belege tragen es dann randlos, statt Name und Logo, auch das ZUGFeRD-PDF. Der Betrieb stellt ein, ob es hinter jeder Seite liegt oder nur hinter der ersten, wie viel Raum auf Folgeseiten oben frei bleibt, ob die kleine Absenderzeile über der Anschrift gedruckt wird und wie viel höher die Fußzeile steht; die Vorschau zeigt es, bevor er es übernimmt. Ein festgeschriebener Beleg behält das Briefpapier und die Einstellungen, mit denen er festgeschrieben wurde. Die Pflichtangaben kommen weiter aus den Stammdaten, und amtliche Seiten bleiben ohne Briefpapier ⚖
 
 **Steuerliche Logik ⚖**
 - E-Rechnung ausgehend: XRechnung/ZUGFeRD; automatische Formatwahl je Empfänger (B2B-Inland → E-Rechnung, Verbraucher → PDF); Umsatzgrenze 800.000 € (2027) und Vollpflicht ab 2028 als Mandanteneinstellung
@@ -629,7 +629,7 @@ Die ersten beiden Zeilen und die letzte sind keine Einzelentscheidungen, sondern
 
 Mit #1411.
 
-- Neu: Eigenes Briefpapier (4.2), in Phase 3. Ein Betrieb mit gedrucktem oder gestaltetem Briefpapier konnte bisher nur ein Logo hinterlegen.
+- Neu: Eigenes Briefpapier (4.2), in Phase 3. Ein Betrieb mit gedrucktem oder gestaltetem Briefpapier konnte bisher nur ein Logo hinterlegen. Seiten, Raum oben, Absenderzeile und Höhe der Fußzeile sind einstellbar, weil jedes Briefpapier anders aufgeteilt ist: Sonst stünde die Absenderzeile doppelt oder die Fußzeile in einem Balken.
 
 ## Änderungsprotokoll v2.125 → v2.126
 

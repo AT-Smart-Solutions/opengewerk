@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 
-import type { TenantId } from '@opengewerk/domain'
+import { defaultLetterPaperLayout, type TenantId } from '@opengewerk/domain'
 import { Database, newId } from '@opengewerk/platform-server'
 import { type SQL, sql } from 'drizzle-orm'
 import type { Pool, PoolClient } from 'pg'
@@ -1135,7 +1135,7 @@ const crossings: readonly {
     write: (own, other) =>
       sql`update letterheads
              set paper_file_id = ${other.file},
-                 paper_layout = '{"version": 1, "followingPagesTopMm": 45}'
+                 paper_layout = ${JSON.stringify(defaultLetterPaperLayout)}::jsonb
            where id = ${own.letterhead}`,
   },
   {
@@ -1143,7 +1143,7 @@ const crossings: readonly {
     write: (own, other) =>
       sql`update letterheads
              set paper_draft_file_id = ${other.file},
-                 paper_draft_layout = '{"version": 1, "followingPagesTopMm": 45}'
+                 paper_draft_layout = ${JSON.stringify(defaultLetterPaperLayout)}::jsonb
            where id = ${own.letterhead}`,
   },
   {
