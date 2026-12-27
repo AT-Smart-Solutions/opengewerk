@@ -5,6 +5,8 @@ import {
   type DocumentContent,
   type DeliveredContent,
   documentContent,
+  documentKinds,
+  type FileId,
   type InstructionContent,
   type IssuerContent,
   type LineContent,
@@ -44,6 +46,7 @@ const issuer: IssuerContent = {
   registerNumber: 'HRB 12345',
   managingDirectors: 'Geschäftsführer: Max Nord',
   logo: null,
+  paper: null,
 }
 
 function line(position: number, netCents: number, over: Partial<LineContent> = {}): LineContent {
@@ -1033,3 +1036,104 @@ function reminder(): DocumentContent {
     billed: { netCents: 4_961, taxCents: 0, grossCents: 4_961, byRate: [] },
   } as DocumentContent
 }
+
+describe('a document on a letter paper (#1411)', () => {
+  const paper = {
+    fileId: 'papier' as FileId,
+    sha256: 'a'.repeat(64),
+    mediaType: 'image/png',
+    layout: { version: 1 as const, followingPagesTopMm: 52 },
+  }
+  const logo = { mediaType: 'image/png', bytes: new Uint8Array([1, 2, 3]) }
+  const on = <Content extends { readonly issuer: IssuerContent }>(content: Content): Content => ({
+    ...content,
+    issuer: { ...content.issuer, paper },
+  })
+
+  it.each(documentKinds)('leaves name and logo to the paper, and keeps the rest: %s', (kind) => {
+    const reminds = kind === 'dunning_notice' || kind === 'dunning_cancellation'
+    const plain = {
+      // With a guarantee, so that the pages with its label are there as well.
+      ...invoice(
+        { kind, number: 'NR-1' },
+        {
+          lines: [
+            line(1, 1000, { durability: { halfYears: 7, producer: 'Muster', model: 'M 1' } }),
+          ],
+        },
+      ),
+      dunning: reminds
+        ? {
+            levelPosition: 1,
+            levelName: '1. Mahnung',
+            payUntil: '2026-10-05',
+            invoices: [],
+            feeCents: 500,
+            interestCents: 0,
+            flatSumCents: 0,
+            openCents: 500,
+          }
+        : null,
+    } as DocumentContent
+    const assets = { logo, durabilityLabel: durabilityLabelSvg }
+    const before = printJob(plain, assets)
+    const after = printJob(on(plain), assets)
+
+    expect(before.html).toContain('<header class="brand">')
+    expect(before.html).toContain('<img class="logo"')
+    // Without one there is no word of it anywhere on the page.
+    expect(before.html).not.toContain('@page')
+    expect(before.html).not.toContain('without-paper')
+
+    expect(after.html).toContain('without-paper')
+    expect(after.html).not.toContain('<header class="brand">')
+    expect(after.html).not.toContain('<img class="logo"')
+    expect(after.html).toContain('<div class="sender">Elektro Nord GmbH')
+    expect(after.html).toContain('@page { margin: 52mm 20mm 32mm 20mm; }')
+    expect(after.html).toContain('@page :first { margin-top: 15mm; }')
+    // The details the law asks for come from the letterhead as ever.
+    expect(after.footerHtml).toBe(before.footerHtml)
+    expect(after.footerHtml).toContain('Steuernummer 22/815/08154')
+    expect(after.margin).toEqual(before.margin)
+  })
+
+  it('prints a sheet of instructions the same way', () => {
+    const quote = invoice(
+      { kind: 'quote' },
+      {
+        instructions: [
+          {
+            title: 'Widerrufsbelehrung',
+            text: 'Sie haben das Recht.',
+            withDocument: false,
+            model: null,
+            variant: 'service',
+            graphic: null,
+          },
+        ],
+      },
+    )
+    const { html } = instructionSheet(on(quote), 0, { logo, durabilityLabel: null })
+
+    expect(html).not.toContain('<header class="brand">')
+    expect(html).toContain('@page { margin: 52mm')
+  })
+
+  it('marks where the labels of the guarantees begin, once, and only then', () => {
+    const durability = { halfYears: 7, producer: 'Muster', model: 'M 1' }
+    const quote = invoice(
+      { kind: 'quote' },
+      {
+        lines: [
+          line(1, 1000, { durability }),
+          line(2, 1000, { durability: { ...durability, model: 'M 2' } }),
+        ],
+      },
+    )
+    const assets = { logo: null, durabilityLabel: durabilityLabelSvg }
+    const marks = (html: string) => html.split('id="without-paper"').length - 1
+
+    expect(marks(printJob(quote, assets).html)).toBe(0)
+    expect(marks(printJob(on(quote), assets).html)).toBe(1)
+  })
+})

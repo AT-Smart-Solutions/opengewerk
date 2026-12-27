@@ -3,27 +3,38 @@ import { createHash } from 'node:crypto'
 import {
   BadRequestException,
   Body,
+  ConflictException,
   Controller,
   Delete,
   Get,
   Header,
+  HttpCode,
   Inject,
   NotFoundException,
+  Param,
   PayloadTooLargeException,
+  Post,
   Put,
   Req,
+  ServiceUnavailableException,
   StreamableFile,
+  UnprocessableEntityException,
   UnsupportedMediaTypeException,
 } from '@nestjs/common'
 import {
   businessNameProblem,
+  defaultLetterPaperLayout,
+  type FileId,
+  followingPagesTopProblem,
   ibanIsValid,
+  largestLetterPaperBytes,
   largestLogoBytes,
   type LetterheadField,
   letterheadFieldLabels,
   letterheadFields,
+  type LetterPaperLayout,
+  letterPaperMediaTypes,
   logoMediaTypes,
-  type LogoMediaType,
   type TenantId,
 } from '@opengewerk/domain'
 import {
@@ -45,30 +56,109 @@ import { and, eq, ne } from 'drizzle-orm'
 import type { Request } from 'express'
 
 import { files, letterheads, tenants } from '../database/schema/index.js'
+import { issuerOf } from '../documents/content.js'
+import { checkLetterPaper } from '../documents/letter-paper.js'
+import { LetterPaperRefused, pictureMediaType } from '../documents/letter-paper-image.js'
+import { sampleDocument } from '../documents/sample-document.js'
+import { todayInGermany } from '../today.js'
 import { RequiresPermission } from './authorization.js'
+import { DocumentFiles } from './document-files.js'
 import { CurrentIdentity, type RequestIdentity } from './identity.js'
 
 /** The longest a single field may be. A letterhead line, not a letter. */
 const longestField = 300
 
-/**
- * The media type of an image, read from its first bytes rather than from the
- * header that came with it. A header is what the sender claims; the bytes are
- * what the renderer will have to draw.
- */
-function mediaTypeOf(bytes: Uint8Array): LogoMediaType | null {
-  const png = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]
-
-  if (png.every((byte, index) => bytes[index] === byte)) {
-    return 'image/png'
-  }
-
-  if (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
-    return 'image/jpeg'
-  }
-
-  return null
+/** What an upload of a picture says when it is refused, and how much of it is read. */
+interface PictureLimits {
+  readonly largestBytes: number
+  /** For a body that is no picture at all, or none. */
+  readonly expected: string
+  readonly tooLarge: string
+  readonly wrongFormat: string
+  /** What else the picture has to pass, once the scanner let it through. */
+  readonly check?: (bytes: Uint8Array) => Promise<void>
 }
+
+const logoLimits: PictureLimits = {
+  largestBytes: largestLogoBytes,
+  expected: 'Das Logo wird als Bild geschickt, als PNG oder JPEG, mit dem passenden Content-Type.',
+  tooLarge:
+    `Das Logo ist größer als ${String(largestLogoBytes / 1_000_000)} MB. Ein Logo für den ` +
+    'Briefkopf kommt mit einem Bruchteil davon aus.',
+  wrongFormat: 'Das Logo muss ein PNG- oder JPEG-Bild sein.',
+}
+
+const paperLimits: PictureLimits = {
+  largestBytes: largestLetterPaperBytes,
+  expected:
+    'Das Briefpapier wird als Bild geschickt, als PNG oder JPEG, mit dem passenden Content-Type.',
+  tooLarge:
+    `Das Briefpapier ist größer als ${String(largestLetterPaperBytes / 1_000_000)} MB. Mit 300 ` +
+    'dpi, oder als JPEG statt als PNG, wird die Datei kleiner.',
+  wrongFormat: 'Das Briefpapier muss ein PNG- oder JPEG-Bild sein.',
+  check: async (bytes) => {
+    try {
+      await checkLetterPaper(bytes)
+    } catch (error) {
+      if (error instanceof LetterPaperRefused) {
+        throw new UnprocessableEntityException(error.message)
+      }
+
+      throw error
+    }
+  },
+}
+
+/** A letter paper of a business as its row keeps it: the file and the layout. */
+interface KeptPaper {
+  readonly fileId: FileId
+  readonly sha256: string
+  readonly mediaType: string
+  readonly sizeBytes: number
+  readonly layout: LetterPaperLayout
+}
+
+interface KeptPapers {
+  readonly active: KeptPaper | null
+  readonly draft: KeptPaper | null
+}
+
+/**
+ * The letter paper somebody had before their eyes when they pressed the
+ * button: its picture by its hash and the room at the top. What a button does
+ * holds only for that one; changed since by somebody else, it is refused.
+ */
+interface SeenPaper {
+  readonly sha256: string
+  readonly followingPagesTopMm: number
+}
+
+function seenFrom(body: unknown): SeenPaper {
+  const seen = (body as { seen?: unknown } | null | undefined)?.seen as
+    { sha256?: unknown; followingPagesTopMm?: unknown } | null | undefined
+
+  if (typeof seen?.sha256 !== 'string' || typeof seen.followingPagesTopMm !== 'number') {
+    throw new BadRequestException('Es fehlt, welcher Stand des Briefpapiers gemeint ist.')
+  }
+
+  return { sha256: seen.sha256, followingPagesTopMm: seen.followingPagesTopMm }
+}
+
+/** Refuses what was meant for another letter paper than the one that is there now. */
+function requireSeen(paper: KeptPaper, seen: SeenPaper): void {
+  if (
+    paper.sha256 !== seen.sha256 ||
+    paper.layout.followingPagesTopMm !== seen.followingPagesTopMm
+  ) {
+    throw new ConflictException(
+      'Das Briefpapier wurde inzwischen geändert. Geändert ist jetzt nichts. Bitte die Seite neu ' +
+        'laden, die Vorschau ansehen und dann noch einmal entscheiden.',
+    )
+  }
+}
+
+const noDraft = 'Es gibt keinen Entwurf eines Briefpapiers.'
+const noPaper = 'Für diesen Betrieb ist kein Briefpapier hinterlegt.'
 
 /**
  * Reads a letterhead from a request body, field by field.
@@ -151,8 +241,8 @@ function businessNameFrom(body: unknown): string | undefined {
 }
 
 /**
- * The letterhead of the business, its logo, and since #276 the name of the
- * business itself.
+ * The letterhead of the business, its logo, since #276 the name of the
+ * business itself, and since #1411 its letter paper.
  *
  * Under the settings rights and not the document ones. Reading belongs to the
  * office as well, because it writes the documents the letterhead ends up on;
@@ -167,7 +257,11 @@ export class LetterheadController {
     private readonly limits: UploadLimits,
     @Inject(FILE_SCANNER) private readonly scanner: FileScanner,
     @Inject(INFECTED_FILES) private readonly infected: { readonly handle?: InfectedFileHandler },
+    private readonly prints: DocumentFiles,
   ) {}
+
+  /** The businesses whose preview is being printed right now. */
+  private readonly previewing = new Set<TenantId>()
 
   /**
    * The letterhead as it stands, and the name of the business. An empty
@@ -196,7 +290,52 @@ export class LetterheadController {
       logo = file ?? null
     }
 
-    return { ...fields, businessName: tenant?.name ?? '', logo }
+    const { active, draft } = await this.papers(tx, tenantId)
+
+    return {
+      ...fields,
+      businessName: tenant?.name ?? '',
+      logo,
+      paper: { active: paperView(active), draft: paperView(draft) },
+    }
+  }
+
+  /**
+   * The letter papers of a business, the one in use and the draft. With
+   * `lock` its row stays as it is until the transaction ends, so that two
+   * people who press at the same moment come one after the other.
+   */
+  private async papers(
+    tx: TenantTransaction,
+    tenantId: TenantId,
+    { lock = false }: { readonly lock?: boolean } = {},
+  ): Promise<KeptPapers> {
+    const query = tx.select().from(letterheads).where(eq(letterheads.tenantId, tenantId))
+    const [row] = await (lock ? query.for('update') : query)
+    const kept = async (
+      fileId: FileId | null | undefined,
+      layout: LetterPaperLayout | null | undefined,
+    ): Promise<KeptPaper | null> => {
+      if (!fileId || !layout) {
+        return null
+      }
+
+      const [file] = await tx
+        .select({
+          sha256: files.sha256,
+          mediaType: files.mediaType,
+          sizeBytes: files.sizeBytes,
+        })
+        .from(files)
+        .where(eq(files.id, fileId))
+
+      return file ? { ...file, fileId, layout } : null
+    }
+
+    return {
+      active: await kept(row?.paperFileId, row?.paperLayout),
+      draft: await kept(row?.paperDraftFileId, row?.paperDraftLayout),
+    }
   }
 
   @Get()
@@ -274,72 +413,9 @@ export class LetterheadController {
    */
   @Put('logo')
   @RequiresPermission('settings.write')
-  @AcceptsBody(
-    logoMediaTypes,
-    'Das Logo wird als Bild geschickt, als PNG oder JPEG, mit dem passenden Content-Type.',
-  )
+  @AcceptsBody(logoMediaTypes, logoLimits.expected)
   async uploadLogo(@CurrentIdentity() identity: RequestIdentity, @Req() request: Request) {
-    // The body keeps its place in the limits of reading until the scanner is
-    // done with it, as with every file (#340).
-    const { bytes, mediaType } = await bodyReads.holding(
-      request,
-      largestLogoBytes,
-      async (body) => {
-        if (body === null) {
-          throw new PayloadTooLargeException(
-            `Das Logo ist größer als ${String(largestLogoBytes / 1_000_000)} MB. Ein Logo für den ` +
-              'Briefkopf kommt mit einem Bruchteil davon aus.',
-          )
-        }
-
-        if (body.byteLength === 0) {
-          throw new UnsupportedMediaTypeException(
-            'Das Logo wird als Bild geschickt, als PNG oder JPEG, mit dem passenden Content-Type.',
-          )
-        }
-
-        if (body.byteLength > largestLogoBytes) {
-          throw new PayloadTooLargeException(
-            `Das Logo ist größer als ${String(largestLogoBytes / 1_000_000)} MB. Ein Logo für den ` +
-              'Briefkopf kommt mit einem Bruchteil davon aus.',
-          )
-        }
-
-        const bytes = new Uint8Array(body.buffer, body.byteOffset, body.byteLength)
-        const mediaType = mediaTypeOf(bytes)
-
-        if (mediaType === null) {
-          throw new UnsupportedMediaTypeException('Das Logo muss ein PNG- oder JPEG-Bild sein.')
-        }
-
-        // Within what an hour allows and the room the volume keeps, like every
-        // file somebody sends.
-        // The time of the scan starts before the first look at the room (#340).
-        const since = performance.now()
-        const counted = await this.limits.admit(identity, bytes.byteLength)
-
-        // Through the virus scanner like every file from outside (#340).
-        await scanBeforeStoring(
-          this.scanner,
-          identity,
-          {
-            sha256: createHash('sha256').update(bytes).digest('hex'),
-            sizeBytes: bytes.byteLength,
-            mediaType,
-          },
-          bytes,
-          this.infected.handle,
-          counted,
-          since,
-        )
-
-        return { bytes, mediaType }
-      },
-    )
-
-    // Into the store first, then the rows, for the same reason as with a PDF:
-    // the other order could leave a row pointing at a file nobody wrote.
-    const blob = await this.store.put(bytes)
+    const { blob, mediaType } = await this.receive(identity, request, logoLimits)
 
     return this.database.forTenant(identity, async (tx) => {
       const fileId = await fileRowFor(tx, identity.tenantId, blob, mediaType)
@@ -372,4 +448,301 @@ export class LetterheadController {
       return this.view(tx, identity.tenantId)
     })
   }
+
+  /**
+   * Takes in a picture somebody sends, the logo and the letter paper alike:
+   * within the limits, looked at by its bytes, past the virus scanner, and
+   * into the store. One way for both, so that neither misses a check the
+   * other has.
+   */
+  private async receive(identity: RequestIdentity, request: Request, limits: PictureLimits) {
+    // The body keeps its place in the limits of reading until the scanner is
+    // done with it, as with every file (#340).
+    const { bytes, mediaType } = await bodyReads.holding(
+      request,
+      limits.largestBytes,
+      async (body) => {
+        if (body === null) {
+          throw new PayloadTooLargeException(limits.tooLarge)
+        }
+
+        if (body.byteLength === 0) {
+          throw new UnsupportedMediaTypeException(limits.expected)
+        }
+
+        if (body.byteLength > limits.largestBytes) {
+          throw new PayloadTooLargeException(limits.tooLarge)
+        }
+
+        const bytes = new Uint8Array(body.buffer, body.byteOffset, body.byteLength)
+        const mediaType = pictureMediaType(bytes)
+
+        if (mediaType === null) {
+          throw new UnsupportedMediaTypeException(limits.wrongFormat)
+        }
+
+        // Within what an hour allows and the room the volume keeps, like every
+        // file somebody sends.
+        // The time of the scan starts before the first look at the room (#340).
+        const since = performance.now()
+        const counted = await this.limits.admit(identity, bytes.byteLength)
+
+        // Through the virus scanner like every file from outside (#340).
+        await scanBeforeStoring(
+          this.scanner,
+          identity,
+          {
+            sha256: createHash('sha256').update(bytes).digest('hex'),
+            sizeBytes: bytes.byteLength,
+            mediaType,
+          },
+          bytes,
+          this.infected.handle,
+          counted,
+          since,
+        )
+
+        await limits.check?.(bytes)
+
+        return { bytes, mediaType }
+      },
+    )
+
+    // Into the store first, then the rows, for the same reason as with a PDF:
+    // the other order could leave a row pointing at a file nobody wrote.
+    return { blob: await this.store.put(bytes), mediaType }
+  }
+
+  /**
+   * A made up document on the draft, or on the paper in use when there is no
+   * draft, printed the way a real one is. Nothing of it is kept. One at a
+   * time for a business: each takes the renderer everybody waits for. It
+   * stands before the route of the picture, whose address would take its own.
+   */
+  @Get('paper/preview')
+  @RequiresPermission('settings.write')
+  @Header('Cache-Control', 'no-store')
+  async previewPaper(@CurrentIdentity() identity: RequestIdentity): Promise<StreamableFile> {
+    if (this.previewing.has(identity.tenantId)) {
+      throw new ServiceUnavailableException(
+        'Für diesen Betrieb entsteht gerade schon eine Vorschau. Bitte gleich noch einmal versuchen.',
+      )
+    }
+
+    this.previewing.add(identity.tenantId)
+
+    try {
+      const issuer = await this.database.forTenant(identity, async (tx) => {
+        const { active, draft } = await this.papers(tx, identity.tenantId)
+        const shown = draft ?? active
+
+        if (shown === null) {
+          throw new ConflictException(noPaper)
+        }
+
+        const { fileId, sha256, mediaType, layout } = shown
+
+        return {
+          ...(await issuerOf(tx, identity.tenantId)),
+          paper: { fileId, sha256, mediaType, layout },
+        }
+      })
+      const pdf = await this.prints.print(sampleDocument(issuer, todayInGermany()), identity)
+
+      return new StreamableFile(Buffer.from(pdf), {
+        type: 'application/pdf',
+        disposition: 'inline; filename="Vorschau Briefpapier.pdf"',
+        length: pdf.byteLength,
+      })
+    } finally {
+      this.previewing.delete(identity.tenantId)
+    }
+  }
+
+  /**
+   * The letter paper in use or the draft, as the image itself, for the
+   * settings screen. The hash in the address of the screen only keeps two
+   * pictures apart; what comes back is always the one that is there.
+   */
+  @Get('paper/:which')
+  @RequiresPermission('settings.read')
+  @Header('Cache-Control', 'no-store')
+  @Header('X-Content-Type-Options', 'nosniff')
+  async paper(
+    @CurrentIdentity() identity: RequestIdentity,
+    @Param('which') which: string,
+  ): Promise<StreamableFile> {
+    if (which !== 'active' && which !== 'draft') {
+      throw new NotFoundException()
+    }
+
+    const paper = await this.database.forTenant(
+      identity,
+      async (tx) => (await this.papers(tx, identity.tenantId))[which],
+    )
+
+    if (paper === null) {
+      throw new NotFoundException(which === 'draft' ? noDraft : noPaper)
+    }
+
+    return new StreamableFile(Buffer.from(await this.store.get(paper.sha256)), {
+      type: paper.mediaType,
+      disposition: 'inline',
+    })
+  }
+
+  /**
+   * Takes in a letter paper as the draft, in place of the draft before it.
+   * The one in use stays in use until the draft is activated. The draft takes
+   * the layout of the one in use, so that a new picture of the same paper
+   * needs nothing set again.
+   */
+  @Put('paper/draft')
+  @RequiresPermission('settings.write')
+  @AcceptsBody(letterPaperMediaTypes, paperLimits.expected)
+  async uploadPaper(@CurrentIdentity() identity: RequestIdentity, @Req() request: Request) {
+    const { blob, mediaType } = await this.receive(identity, request, paperLimits)
+
+    return this.database.forTenant(identity, async (tx) => {
+      const { active } = await this.papers(tx, identity.tenantId, { lock: true })
+      const draft = {
+        paperDraftFileId: await fileRowFor(tx, identity.tenantId, blob, mediaType),
+        paperDraftLayout: active?.layout ?? defaultLetterPaperLayout,
+      }
+
+      await tx
+        .insert(letterheads)
+        .values({ tenantId: identity.tenantId, ...draft })
+        .onConflictDoUpdate({
+          target: letterheads.tenantId,
+          set: { ...draft, updatedAt: new Date() },
+        })
+
+      return this.view(tx, identity.tenantId)
+    })
+  }
+
+  /**
+   * Changes the layout of the draft. Without one, the paper in use becomes
+   * the draft with the new layout: what is in use never changes without
+   * somebody activating it.
+   */
+  @Put('paper/layout')
+  @RequiresPermission('settings.write')
+  changePaperLayout(@CurrentIdentity() identity: RequestIdentity, @Body() body: unknown) {
+    const seen = seenFrom(body)
+    const top = (body as Record<string, unknown>)['followingPagesTopMm']
+    const problem = followingPagesTopProblem(top)
+
+    if (problem !== null) {
+      throw new BadRequestException(problem)
+    }
+
+    return this.changePaper(identity, ({ active, draft }) => {
+      const base = draft ?? active
+
+      if (base === null) {
+        throw new ConflictException(noPaper)
+      }
+
+      requireSeen(base, seen)
+
+      return {
+        paperDraftFileId: base.fileId,
+        paperDraftLayout: { ...base.layout, followingPagesTopMm: Number(top) },
+      }
+    })
+  }
+
+  /** Puts the draft to use for every document written from now on. */
+  @Post('paper/activate')
+  @HttpCode(200)
+  @RequiresPermission('settings.write')
+  activatePaper(@CurrentIdentity() identity: RequestIdentity, @Body() body: unknown) {
+    const seen = seenFrom(body)
+
+    return this.changePaper(identity, ({ draft }) => {
+      if (draft === null) {
+        throw new ConflictException(noDraft)
+      }
+
+      requireSeen(draft, seen)
+
+      return {
+        paperFileId: draft.fileId,
+        paperLayout: draft.layout,
+        paperDraftFileId: null,
+        paperDraftLayout: null,
+      }
+    })
+  }
+
+  /** Drops the draft. What is in use stays in use. */
+  @Post('paper/discard')
+  @HttpCode(200)
+  @RequiresPermission('settings.write')
+  discardPaper(@CurrentIdentity() identity: RequestIdentity, @Body() body: unknown) {
+    const seen = seenFrom(body)
+
+    return this.changePaper(identity, ({ draft }) => {
+      if (draft === null) {
+        throw new ConflictException(noDraft)
+      }
+
+      requireSeen(draft, seen)
+
+      return { paperDraftFileId: null, paperDraftLayout: null }
+    })
+  }
+
+  /**
+   * Takes the letter paper out of use: new documents have name and logo at
+   * the top again. The file stays for the documents that name it, and a draft
+   * stays a draft.
+   */
+  @Post('paper/remove')
+  @HttpCode(200)
+  @RequiresPermission('settings.write')
+  removePaper(@CurrentIdentity() identity: RequestIdentity, @Body() body: unknown) {
+    const seen = seenFrom(body)
+
+    return this.changePaper(identity, ({ active }) => {
+      if (active === null) {
+        throw new ConflictException(noPaper)
+      }
+
+      requireSeen(active, seen)
+
+      return { paperFileId: null, paperLayout: null }
+    })
+  }
+
+  /** One change of the letter papers, decided on what the locked row says. */
+  private changePaper(
+    identity: RequestIdentity,
+    decide: (papers: KeptPapers) => Partial<typeof letterheads.$inferInsert>,
+  ) {
+    return this.database.forTenant(identity, async (tx) => {
+      const change = decide(await this.papers(tx, identity.tenantId, { lock: true }))
+
+      await tx
+        .update(letterheads)
+        .set({ ...change, updatedAt: new Date() })
+        .where(eq(letterheads.tenantId, identity.tenantId))
+
+      return this.view(tx, identity.tenantId)
+    })
+  }
+}
+
+/** What the settings screen learns of a letter paper. */
+function paperView(paper: KeptPaper | null) {
+  return (
+    paper && {
+      sha256: paper.sha256,
+      mediaType: paper.mediaType,
+      sizeBytes: paper.sizeBytes,
+      layout: paper.layout,
+    }
+  )
 }

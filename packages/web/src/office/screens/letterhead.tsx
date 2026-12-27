@@ -24,6 +24,7 @@ import {
   saveLetterhead,
   uploadLogo,
 } from '../../session/letterhead.js'
+import { LetterPaperSection } from './letter-paper.js'
 
 function saidWhy(error: unknown, fallback: string): string {
   return error instanceof RequestRefused ? error.message : fallback
@@ -166,8 +167,11 @@ export function LetterheadScreen() {
             <p className="text-[14px] font-semibold">Ändern kann den Briefkopf nur der Inhaber.</p>
           )}
           <LogoSection view={loaded.data} mayWrite={mayWrite} />
+          <LetterPaperSection paper={loaded.data.paper} mayWrite={mayWrite} />
           <LetterheadForm
-            key={JSON.stringify(loaded.data)}
+            // Without the letter paper: it is no field of the form, and a
+            // change of it must not take away what somebody is typing there.
+            key={JSON.stringify({ ...loaded.data, paper: undefined })}
             view={loaded.data}
             mayWrite={mayWrite}
             saved={saved}

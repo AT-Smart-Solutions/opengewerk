@@ -1130,6 +1130,23 @@ const crossings: readonly {
     write: (own, other) => repoint('letterheads', 'logo_file_id', own.letterhead, other.file),
   },
   {
+    // The letter paper and its draft (#1411), each with the layout it needs.
+    key: 'letterheads_paper_in_tenant',
+    write: (own, other) =>
+      sql`update letterheads
+             set paper_file_id = ${other.file},
+                 paper_layout = '{"version": 1, "followingPagesTopMm": 45}'
+           where id = ${own.letterhead}`,
+  },
+  {
+    key: 'letterheads_paper_draft_in_tenant',
+    write: (own, other) =>
+      sql`update letterheads
+             set paper_draft_file_id = ${other.file},
+                 paper_draft_layout = '{"version": 1, "followingPagesTopMm": 45}'
+           where id = ${own.letterhead}`,
+  },
+  {
     key: 'mail_outbox_task_in_tenant',
     write: (own, other) => repoint('mail_outbox', 'task_id', own.mail, other.task),
   },

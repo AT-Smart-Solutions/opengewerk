@@ -1,5 +1,5 @@
-import type { LetterheadField } from '@opengewerk/domain'
-import { request } from '@opengewerk/platform-web/sync'
+import type { LetterheadField, LetterPaperLayout } from '@opengewerk/domain'
+import { request, type RequestedFile, requestFile } from '@opengewerk/platform-web/sync'
 
 /**
  * The letterhead of the business, as the server keeps it.
@@ -15,6 +15,19 @@ export type LetterheadView = Readonly<Record<LetterheadField, string | null>> & 
    */
   readonly businessName: string
   readonly logo: { readonly mediaType: string; readonly sizeBytes: number } | null
+  /** The letter paper in use and the draft that is not (#1411). */
+  readonly paper: {
+    readonly active: LetterPaperView | null
+    readonly draft: LetterPaperView | null
+  }
+}
+
+/** A letter paper as the server describes it: which picture, and the layout on it. */
+export interface LetterPaperView {
+  readonly sha256: string
+  readonly mediaType: string
+  readonly sizeBytes: number
+  readonly layout: LetterPaperLayout
 }
 
 const path = '/settings/letterhead'
@@ -51,4 +64,56 @@ export function uploadLogo(file: Blob): Promise<LetterheadView> {
 
 export function removeLogo(): Promise<LetterheadView> {
   return request<LetterheadView>(logoAddress, { method: 'DELETE' })
+}
+
+const paperPath = `${path}/paper`
+
+/** Where a letter paper can be looked at. The hash makes a new picture a new address. */
+export function paperAddress(which: 'active' | 'draft', paper: LetterPaperView): string {
+  return `${paperPath}/${which}?v=${paper.sha256}`
+}
+
+/**
+ * What a button was pressed for: the picture and the layout on the screen.
+ * The server refuses it when somebody else changed them in the meantime.
+ */
+function seen(paper: LetterPaperView) {
+  return {
+    seen: { sha256: paper.sha256, followingPagesTopMm: paper.layout.followingPagesTopMm },
+  }
+}
+
+/** Sends a letter paper as the image it is; it becomes the draft. */
+export function uploadPaper(file: Blob): Promise<LetterheadView> {
+  return request<LetterheadView>(`${paperPath}/draft`, {
+    method: 'PUT',
+    body: file,
+    headers: { 'Content-Type': file.type || 'application/octet-stream' },
+  })
+}
+
+export function changePaperLayout(
+  paper: LetterPaperView,
+  followingPagesTopMm: number,
+): Promise<LetterheadView> {
+  return request<LetterheadView>(`${paperPath}/layout`, {
+    method: 'PUT',
+    body: JSON.stringify({ ...seen(paper), followingPagesTopMm }),
+  })
+}
+
+/** Uses the draft, drops the draft, or takes the paper in use out of use. */
+export function decidePaper(
+  what: 'activate' | 'discard' | 'remove',
+  paper: LetterPaperView,
+): Promise<LetterheadView> {
+  return request<LetterheadView>(`${paperPath}/${what}`, {
+    method: 'POST',
+    body: JSON.stringify(seen(paper)),
+  })
+}
+
+/** A made up document on the letter paper, as the PDF a real one becomes. */
+export function previewPaper(): Promise<RequestedFile> {
+  return requestFile(`${paperPath}/preview`, 'application/pdf')
 }

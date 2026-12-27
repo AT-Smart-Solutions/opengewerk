@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { ibanIsValid } from './letterhead.js'
+import { followingPagesTopProblem, ibanIsValid } from './letterhead.js'
 
 /**
  * The IBAN is the one field of a letterhead where a typing error costs money:
@@ -36,5 +36,18 @@ describe('an IBAN', () => {
     expect(ibanIsValid('')).toBe(false)
     expect(ibanIsValid('DE89')).toBe(false)
     expect(ibanIsValid('Kontonummer 12345')).toBe(false)
+  })
+})
+
+/** The room a letter paper leaves at the top of the following pages (#1411). */
+describe('the room at the top of the following pages', () => {
+  it('is a whole number of millimetres from 15 to 80', () => {
+    for (const fine of [15, 45, 80]) {
+      expect(followingPagesTopProblem(fine)).toBeNull()
+    }
+
+    for (const refused of [14, 81, 45.5, Number.NaN, '45', null, undefined]) {
+      expect(followingPagesTopProblem(refused)).toContain('zwischen 15 und 80 mm')
+    }
   })
 })

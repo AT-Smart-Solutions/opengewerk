@@ -241,11 +241,18 @@ function letterHead(
     .map(text)
     .join('<br>')
 
-  return `
+  // On a letter paper (#1411) name and logo are part of the picture behind the
+  // page. The window and the block beside it stay where they are.
+  const brand =
+    issuer.paper === null
+      ? `
     <header class="brand">
       <div class="company">${text(issuer.name)}</div>
       ${logo}
-    </header>
+    </header>`
+      : ''
+
+  return `${brand}
     <div class="window">
       <div class="sender">${text(sender)}</div>
       <div class="recipient">${recipient}</div>
@@ -691,6 +698,39 @@ const pageStyle = `
   }
 `
 
+/**
+ * What a letter paper adds to the style of a page (#1411), and nothing
+ * without one. The following pages start as far down as its layout says, so
+ * that no line runs over its head; the first keeps its margin, because its
+ * address has its place in the window of the envelope. The rules for a page
+ * go before the margins the print job names.
+ *
+ * The labels of a guarantee of durability are printed without letter paper
+ * and keep the margins they always had.
+ */
+function paperStyle(issuer: IssuerContent): string {
+  if (issuer.paper === null) {
+    return ''
+  }
+
+  const { followingPagesTopMm } = issuer.paper.layout
+
+  return `
+  @page { margin: ${String(followingPagesTopMm)}mm ${margin.right} ${margin.bottom} ${margin.left}; }
+  @page :first { margin-top: ${margin.top}; }
+  @page without-paper { margin-top: ${margin.top}; }
+  .durability { page: without-paper; }
+`
+}
+
+/**
+ * Where the pages without letter paper begin: the name of the first label of
+ * a guarantee of durability. Chromium writes the page of a place into the
+ * PDF only when something links to it, which is what the empty link is for;
+ * nothing of it is printed.
+ */
+export const withoutPaperMark = 'without-paper'
+
 const moments = new Intl.DateTimeFormat('de-DE', {
   timeZone: 'Europe/Berlin',
   dateStyle: 'medium',
@@ -820,14 +860,19 @@ function durabilityPages(content: DocumentContent, assets: PrintAssets): string 
   // The drawing once, before the first label; each label uses it.
   const drawing = durabilityLabelDrawing(label)
 
+  const mark =
+    content.issuer.paper === null
+      ? ''
+      : `<a href="#${withoutPaperMark}"></a><div id="${withoutPaperMark}"></div>`
+
   return `${drawing}\n${annexes
-    .map((annex) => {
+    .map((annex, index) => {
       const positions =
         annex.positions.length === 1
           ? `Position ${annex.positions[0] ?? ''}, ${text(annex.designation)}`
           : `den Positionen ${annex.positions.slice(0, -1).join(', ')} und ${annex.positions.at(-1) ?? ''}`
 
-      return `<section class="durability">
+      return `<section class="durability">${index === 0 ? mark : ''}
     <h2>Anlage ${String(annex.number)} zu ${text(reference(content))}</h2>
     <p>Kennzeichnung der Haltbarkeitsgarantie des Herstellers zu ${positions}</p>
     ${filledDurabilityLabel(label, annex.durability)}
@@ -1010,7 +1055,7 @@ export function printJob(
 <style>
 ${fontFaces([400, 600])}
 ${assets.durabilityLabel === null ? '' : durabilityLabelFonts()}
-${pageStyle}
+${pageStyle}${paperStyle(content.issuer)}
 </style>
 </head>
 <body>
@@ -1067,7 +1112,7 @@ export function instructionSheet(
 <title>${text(`${instruction.title}, ${content.issuer.name}`)}</title>
 <style>
 ${fontFaces([400, 600])}
-${pageStyle}
+${pageStyle}${paperStyle(content.issuer)}
 </style>
 </head>
 <body>
@@ -1156,7 +1201,7 @@ export function callInstructionsJob(
 <title>${text(`Belehrungen zum ${about}, ${facts.issuer.name}`)}</title>
 <style>
 ${fontFaces([400, 600])}
-${pageStyle}
+${pageStyle}${paperStyle(facts.issuer)}
 </style>
 </head>
 <body>

@@ -9,6 +9,17 @@ die Versionsnummern folgen der [Semantischen Versionierung](https://semver.org/l
 
 ### Hinzugefügt
 
+- Eigenes Briefpapier (#1411). Der Inhaber lädt unter „Einstellungen“, „Briefkopf“ eine A4-Seite als PNG oder JPEG hoch,
+  sieht sie an einem Musterbeleg mit mehreren Seiten und aktiviert sie; danach liegt sie randlos hinter jeder Seite neuer
+  Belege, auch im ZUGFeRD-PDF, und Name und Logo oben entfallen. Warum: Bisher ließ sich nur ein Logo hinterlegen, und wer
+  ein gestaltetes Briefpapier hat, konnte es für Belege nicht verwenden. Wie viel Raum auf Folgeseiten oben frei bleibt,
+  ist zwischen 15 und 80 mm einstellbar. Die Pflichtangaben in der Fußzeile kommen weiter aus dem Briefkopf, die amtliche
+  Mitteilung zur Gewährleistung und die Kennzeichnung einer Haltbarkeitsgarantie bleiben ohne Briefpapier. Was schon
+  festgeschrieben ist, bleibt, wie es ist. Einschränkungen: Die Fußzeile steht noch an ihrem festen Platz, ein Balken am
+  unteren Rand des Bildes kann sie berühren, und die kleine Absenderzeile über der Anschrift lässt sich nicht
+  ausblenden. Das Bild steckt in jedem PDF und macht es um seine Größe größer. Die Migration 0208 bringt vier Spalten,
+  einen Index und die Fassung 20 des Inhalts eines Belegs; zurück geht es danach nur, solange kein Beleg mit ihr
+  festgeschrieben und kein Briefpapier hinterlegt ist.
 - Der Basiszinssatz für das erste Halbjahr 2027 ist eingetragen: 2,02 Prozent ab 01.01.2027 (#1219). Warum: Das
   Regelpaket endete am 31.12.2026, und ohne den neuen Satz ließe sich ab Januar keine Mahnung mit Verzugszinsen
   festschreiben. Gegenüber Unternehmen sind es damit 11,02 Prozent Verzugszinsen, gegenüber Verbrauchern 7,02 Prozent.

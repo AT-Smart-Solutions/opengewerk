@@ -48,6 +48,7 @@ export const issuer: IssuerContent = {
   registerNumber: 'HRB 12345',
   managingDirectors: 'Geschäftsführer: Max Nord',
   logo: null,
+  paper: null,
 }
 
 /** The least a business can have and still send an e-invoice under EN 16931. */
