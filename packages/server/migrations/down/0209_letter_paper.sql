@@ -1,4 +1,4 @@
--- Takes back 0208 (#1411). It stops while a document was fixed with version 20
+-- Takes back 0209 (#1411). It stops while a document was fixed with version 20
 -- of its content or a later one, which the version before cannot read
 -- (opengewerk#1229). Which they are, this shows:
 --
@@ -19,11 +19,11 @@ BEGIN
 	ALTER TABLE "letterheads" NO FORCE ROW LEVEL SECURITY;
 
 	IF EXISTS (SELECT 1 FROM "document_snapshots" WHERE ("content" ->> 'version')::int >= 20) THEN
-		RAISE EXCEPTION 'Es gibt Belege, die mit Fassung 20 ihres Inhalts oder einer neueren festgeschrieben wurden. Die Fassung davor kann sie nicht lesen, und ein festgeschriebener Beleg ändert sich nicht; die Rücknahme von 0208 bricht deshalb ab. Welche Belege es sind, zeigt die Abfrage in der Rücknahme von 0208.';
+		RAISE EXCEPTION 'Es gibt Belege, die mit Fassung 20 ihres Inhalts oder einer neueren festgeschrieben wurden. Die Fassung davor kann sie nicht lesen, und ein festgeschriebener Beleg ändert sich nicht; die Rücknahme von 0209 bricht deshalb ab. Welche Belege es sind, zeigt die Abfrage in der Rücknahme von 0209.';
 	END IF;
 
 	IF EXISTS (SELECT 1 FROM "letterheads" WHERE "paper_file_id" IS NOT NULL OR "paper_draft_file_id" IS NOT NULL) THEN
-		RAISE EXCEPTION 'Es gibt Betriebe mit einem eigenen Briefpapier. Die Rücknahme von 0208 würde es entfernen und bricht deshalb ab. Welche Betriebe es sind, zeigt die Abfrage in der Rücknahme von 0208.';
+		RAISE EXCEPTION 'Es gibt Betriebe mit einem eigenen Briefpapier. Die Rücknahme von 0209 würde es entfernen und bricht deshalb ab. Welche Betriebe es sind, zeigt die Abfrage in der Rücknahme von 0209.';
 	END IF;
 
 	ALTER TABLE "document_snapshots" FORCE ROW LEVEL SECURITY;
@@ -43,7 +43,7 @@ BEGIN
 		 WHERE tenant_id = p_tenant
 		   AND content #>> '{issuer,logo,sha256}' = p_hash
 	);
-	$body$;
+$body$;
 
 	DROP INDEX "document_snapshots_paper";
 	ALTER TABLE "letterheads"

@@ -51,6 +51,7 @@ import {
   scanBeforeStoring,
   fileRowFor,
   type FileStorage,
+  lockFileNaming,
   type TenantTransaction,
   UploadLimits,
 } from '@opengewerk/platform-server'
@@ -284,6 +285,17 @@ function businessNameFrom(body: unknown): string | undefined {
 }
 
 /**
+ * Takes the locks in the order an upload of a logo takes them (#1388): the
+ * tenant's chain of the log, under which it keeps the file, and then the one
+ * row of the letterhead. A change that took the row first and the chain with
+ * its entry in the log would wait for the upload while the upload waits for
+ * it, and PostgreSQL would end one of the two.
+ */
+function lockAsAnUpload(tx: TenantTransaction, identity: RequestIdentity): Promise<void> {
+  return lockFileNaming(tx, identity.tenantId)
+}
+
+/**
  * The letterhead of the business, its logo, since #276 the name of the
  * business itself, and since #1411 its letter paper.
  *
@@ -394,6 +406,8 @@ export class LetterheadController {
     const businessName = businessNameFrom(body)
 
     return this.database.forTenant(identity, async (tx) => {
+      await lockAsAnUpload(tx, identity)
+
       // Only when it changed, so that saving the letterhead leaves no entry
       // about the name in the log. The trigger writes the one it does leave,
       // with the person and the right from this transaction.
@@ -483,6 +497,8 @@ export class LetterheadController {
   @RequiresPermission('settings.write')
   removeLogo(@CurrentIdentity() identity: RequestIdentity) {
     return this.database.forTenant(identity, async (tx) => {
+      await lockAsAnUpload(tx, identity)
+
       await tx
         .update(letterheads)
         .set({ logoFileId: null, updatedAt: new Date() })
@@ -655,6 +671,9 @@ export class LetterheadController {
     const { blob, mediaType } = await this.receive(identity, request, paperLimits)
 
     return this.database.forTenant(identity, async (tx) => {
+      // Before the row, which stays locked from here on.
+      await lockAsAnUpload(tx, identity)
+
       const { active, draft: before } = await this.papers(tx, identity.tenantId, { lock: true })
       const draft = {
         paperDraftFileId: await fileRowFor(tx, identity.tenantId, blob, mediaType),
@@ -766,6 +785,8 @@ export class LetterheadController {
     decide: (papers: KeptPapers) => Partial<typeof letterheads.$inferInsert>,
   ) {
     return this.database.forTenant(identity, async (tx) => {
+      await lockAsAnUpload(tx, identity)
+
       const change = decide(await this.papers(tx, identity.tenantId, { lock: true }))
 
       await tx

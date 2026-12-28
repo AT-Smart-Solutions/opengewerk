@@ -13,8 +13,9 @@ import {
   smallestLetterPaper,
 } from '@opengewerk/domain'
 import { Button, Choice, Confirm, Field, Panel } from '@opengewerk/platform-web'
+import { readAnew } from '@opengewerk/platform-web/session'
 import { RequestRefused } from '@opengewerk/platform-web/sync'
-import { useMutation, useQueryClient } from '@tanstack/react-query'
+import { useIsMutating, useMutation, useQueryClient } from '@tanstack/react-query'
 import { Check, Eye, Upload } from 'lucide-react'
 import { useRef, useState } from 'react'
 
@@ -23,12 +24,19 @@ import { UncheckedFiles } from '../../app/unchecked-files.js'
 import {
   changePaperLayout,
   decidePaper,
+  letterheadKey,
   type LetterheadView,
   type LetterPaperView,
   paperAddress,
   previewPaper,
   uploadPaper,
 } from '../../session/letterhead.js'
+
+/**
+ * What the changes of the letter paper run under. Not under the key of the
+ * letterhead: its form would be held as if it were saved itself.
+ */
+const paperWrite = ['letter-paper'] as const
 
 const largestInMegabytes = String(largestLetterPaperBytes / 1_000_000)
 
@@ -132,6 +140,9 @@ function stateOf(paper: LetterPaperView | null): string {
  * What would go on without them, activating the draft or another picture,
  * waits until they are kept.
  *
+ * A change holds everything here until what stands after it is read
+ * (opengewerk#1365), also for whoever left the page meanwhile and came back.
+ *
  * Every button sends along the picture and the layout it was pressed for;
  * changed by somebody else in the meantime, the server refuses it.
  */
@@ -167,30 +178,46 @@ export function LetterPaperSection({
   const unkept =
     shown !== null && onScreen !== null && !sameLetterPaperLayout(onScreen.layout, shown.layout)
 
+  // The settings are kept, and what stands now is still to be read.
+  const [unread, setUnread] = useState(false)
+
   const done = {
-    onSuccess: (saved: LetterheadView) => {
+    onSuccess: async () => {
       setTrouble(null)
+      // First, or it would stand before a page that could not be read anew.
       setAsking(null)
-      queries.setQueryData(['letterhead'], saved)
+      // Read, and not taken from the answer: one that comes late would cover
+      // what was changed after it.
+      await readAnew(queries, letterheadKey)
     },
-    onError: (error: unknown) => {
+    onError: async (error: unknown) => {
       setAsking(null)
       setTrouble(saidWhy(error, 'Das Briefpapier ließ sich nicht ändern.'))
 
       // Changed by somebody else: show what is there now, beside the reason.
       if (error instanceof RequestRefused && error.status === 409) {
-        void queries.invalidateQueries({ queryKey: ['letterhead'] })
+        await readAnew(queries, letterheadKey)
       }
     },
   }
 
-  const upload = useMutation({ mutationFn: uploadPaper, ...done })
+  const upload = useMutation({ mutationKey: paperWrite, mutationFn: uploadPaper, ...done })
   const layout = useMutation({
+    mutationKey: paperWrite,
     mutationFn: ({ paper, layout }: { paper: LetterPaperView; layout: LetterPaperLayout }) =>
       changePaperLayout(paper, layout),
     ...done,
+    onSuccess: async () => {
+      setUnread(true)
+      await done.onSuccess()
+      setUnread(false)
+      // Also where somebody has set back meanwhile what stood there before,
+      // which looks as if nothing had been read.
+      setEdit((before) => ({ ...before, typed: null }))
+    },
   })
   const decide = useMutation({
+    mutationKey: paperWrite,
     mutationFn: ({ what, paper }: { what: Question; paper: LetterPaperView }) =>
       decidePaper(what, paper),
     ...done,
@@ -226,7 +253,7 @@ export function LetterPaperSection({
     },
   })
 
-  const busy = upload.isPending || layout.isPending || decide.isPending
+  const busy = useIsMutating({ mutationKey: paperWrite }) > 0
   const question = asking === null ? null : questionsOn(draft?.layout.pages ?? 'all')[asking]
 
   return (
@@ -236,7 +263,7 @@ export function LetterPaperSection({
         title={question?.title ?? ''}
         confirm={question?.confirm ?? ''}
         tone={question?.tone ?? 'danger'}
-        busy={decide.isPending}
+        busy={busy}
         onConfirm={() => {
           const paper = asking === 'remove' ? active : draft
 
@@ -277,6 +304,7 @@ export function LetterPaperSection({
               topProblem={onScreen.topProblem}
               raiseProblem={onScreen.raiseProblem}
               unkept={unkept}
+              unread={unread}
               becomesDraft={draft === null}
               mayWrite={mayWrite}
               busy={busy}
@@ -433,6 +461,7 @@ function LayoutForm({
   topProblem,
   raiseProblem,
   unkept,
+  unread,
   becomesDraft,
   mayWrite,
   busy,
@@ -445,6 +474,8 @@ function LayoutForm({
   readonly raiseProblem: string | null
   /** Something on the screen is not what is kept. */
   readonly unkept: boolean
+  /** It is kept by now, and only what stands has not been read yet. */
+  readonly unread: boolean
   /** The paper is in use: a change makes a draft of it. */
   readonly becomesDraft: boolean
   readonly mayWrite: boolean
@@ -544,12 +575,14 @@ function LayoutForm({
         <>
           {/* There from the start, so that a reader says it when it fills. */}
           <p role="status" className="text-[13px] leading-[1.45] text-ink">
-            {unkept
-              ? 'Erst übernehmen: Aktivieren und ein anderes Bild wählen geht, sobald die Einstellungen übernommen sind.' +
-                (wrong ? '' : ' Die Vorschau zeigt sie schon jetzt.')
-              : becomesDraft
-                ? 'Eine Änderung wird zuerst ein Entwurf.'
-                : ''}
+            {unread
+              ? 'Die Einstellungen sind übernommen. Der neue Stand wird noch geladen.'
+              : unkept
+                ? 'Erst übernehmen: Aktivieren und ein anderes Bild wählen geht, sobald die Einstellungen übernommen sind.' +
+                  (wrong ? '' : ' Die Vorschau zeigt sie schon jetzt.')
+                : becomesDraft
+                  ? 'Eine Änderung wird zuerst ein Entwurf.'
+                  : ''}
           </p>
           {unkept ? (
             <Button type="submit" disabled={busy || wrong}>

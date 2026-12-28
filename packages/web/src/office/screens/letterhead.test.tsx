@@ -1,6 +1,7 @@
 import { defaultLetterPaperLayout, type LetterPaperLayout, type RoleKey } from '@opengewerk/domain'
+import { holdAnswer } from '@opengewerk/platform-web/testing'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { render, screen, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { userEvent } from '@testing-library/user-event'
 import type { ReactNode } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -126,6 +127,7 @@ describe('the letterhead screen for the owner', () => {
 
     const person = userEvent.setup()
     await person.type(await screen.findByLabelText('IBAN'), 'DE89 3704 0044 0532 0130 00')
+    serverSays('GET', '/settings/letterhead', { ...stored, iban: 'DE89 3704 0044 0532 0130 00' })
     await person.click(await screen.findByRole('button', { name: 'Briefkopf speichern' }))
 
     expect(await screen.findByText('Gespeichert.')).toBeTruthy()
@@ -160,6 +162,7 @@ describe('the letterhead screen for the owner', () => {
       calls.filter((call) => call.method === 'GET' && call.path === '/auth/tenants').length
     const before = asked()
 
+    serverSays('GET', '/settings/letterhead', { ...stored, businessName: 'Elektro Nord' })
     await person.click(screen.getByRole('button', { name: 'Briefkopf speichern' }))
     expect(await screen.findByText('Gespeichert.')).toBeTruthy()
 
@@ -168,6 +171,81 @@ describe('the letterhead screen for the owner', () => {
     await vi.waitFor(() => {
       expect(asked()).toBeGreaterThan(before)
     })
+  })
+
+  it('shows what was saved, also where a reading from before comes after it (#1365)', async () => {
+    signedInAs('owner')
+    render(inQueries(<LetterheadScreen />))
+
+    const user = userEvent.setup()
+    const street = () => screen.getByLabelText<HTMLInputElement>('Straße')
+
+    await screen.findByLabelText('Straße')
+
+    const read = () =>
+      calls.filter(({ method, path }) => method === 'GET' && path === '/settings/letterhead').length
+    const before = read()
+    const release = holdAnswer('GET', '/settings/letterhead')
+
+    act(() => {
+      window.dispatchEvent(new Event('visibilitychange'))
+    })
+    await waitFor(() => {
+      expect(read()).toBe(before + 1)
+    })
+    await user.clear(street())
+    await user.type(street(), 'Werftweg')
+    serverSays('PUT', '/settings/letterhead', { ...stored, street: 'Werftweg' })
+    serverSays('GET', '/settings/letterhead', { ...stored, street: 'Werftweg' })
+    await user.click(screen.getByRole('button', { name: 'Briefkopf speichern' }))
+    expect(await screen.findByText('Gespeichert.')).toBeTruthy()
+    release()
+    await waitFor(() => {
+      expect(street().readOnly).toBe(false)
+    })
+    await act(async () => {
+      await new Promise((resolve) => {
+        setTimeout(resolve, 20)
+      })
+    })
+    expect(street().value).toBe('Werftweg')
+  })
+
+  it('shows what was saved, also where the answer to a logo from before comes after it (#1365)', async () => {
+    const logo = { fileName: 'logo.png' }
+
+    signedInAs('owner')
+    serverSays('GET', '/settings/letterhead', { ...stored, logo })
+    render(inQueries(<LetterheadScreen />))
+
+    const user = userEvent.setup()
+    const street = () => screen.getByLabelText<HTMLInputElement>('Straße')
+
+    await screen.findByLabelText('Straße')
+    serverSays('DELETE', '/settings/letterhead/logo', stored)
+
+    const release = holdAnswer('DELETE', '/settings/letterhead/logo')
+
+    await user.click(screen.getByRole('button', { name: /Logo entfernen|^Entfernen/ }))
+    await user.click(
+      within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Entfernen' }),
+    )
+    serverSays('PUT', '/settings/letterhead', { ...stored, street: 'Werftweg' })
+    serverSays('GET', '/settings/letterhead', { ...stored, street: 'Werftweg' })
+    fireEvent.change(street(), { target: { value: 'Werftweg' } })
+    fireEvent.click(screen.getByText('Briefkopf speichern'))
+    expect(await screen.findByText('Gespeichert.')).toBeTruthy()
+    await waitFor(() => {
+      expect(street().readOnly).toBe(false)
+    })
+    release()
+    await act(async () => {
+      await new Promise((resolve) => {
+        setTimeout(resolve, 20)
+      })
+    })
+    expect(street().value).toBe('Werftweg')
+    expect(screen.queryByRole('alertdialog')).toBeNull()
   })
 
   it('says at the field that the name is missing, and sends nothing without one', async () => {
@@ -257,6 +335,11 @@ describe('the letter paper', () => {
 
     return userEvent.setup()
   }
+  /** The answer to a change, and what is read from then on. */
+  const becomes = (method: string, path: string, view: unknown) => {
+    serverSays(method, path, view)
+    serverSays('GET', '/settings/letterhead', view)
+  }
   const button = (name: string) => screen.queryByRole('button', { name })
   const locked = (name: string) => screen.getByRole<HTMLButtonElement>('button', { name }).disabled
   const picker = () => screen.getByLabelText<HTMLInputElement>('Bild des Briefpapiers')
@@ -291,7 +374,7 @@ describe('the letter paper', () => {
     const person = await show(stored)
 
     await screen.findByRole('button', { name: 'Briefpapier wählen' })
-    serverSays('PUT', `${root}/draft`, withPaper(null, paper('a')))
+    becomes('PUT', `${root}/draft`, withPaper(null, paper('a')))
 
     await person.upload(
       picker(),
@@ -311,7 +394,7 @@ describe('the letter paper', () => {
   it('activates the draft that is shown, after asking', async () => {
     const person = await show(withPaper(paper('a'), paper('b', { followingPagesTopMm: 60 })))
 
-    serverSays('POST', `${root}/activate`, withPaper(paper('b', { followingPagesTopMm: 60 }), null))
+    becomes('POST', `${root}/activate`, withPaper(paper('b', { followingPagesTopMm: 60 }), null))
     await person.click(await screen.findByRole('button', { name: 'Aktivieren' }))
 
     const dialog = await screen.findByRole('alertdialog')
@@ -330,15 +413,18 @@ describe('the letter paper', () => {
   it('drops the draft, and takes the paper in use away, each for the one it shows', async () => {
     const person = await show(withPaper(paper('a'), paper('b')))
 
-    serverSays('POST', `${root}/discard`, withPaper(paper('a'), null))
-    serverSays('POST', `${root}/remove`, stored)
+    becomes('POST', `${root}/discard`, withPaper(paper('a'), null))
 
     await person.click(await screen.findByRole('button', { name: 'Entwurf verwerfen' }))
     await person.click(await screen.findByRole('button', { name: 'Verwerfen' }))
     await vi.waitFor(() => {
       expect(button('Entwurf verwerfen')).toBeNull()
     })
+    await vi.waitFor(() => {
+      expect(locked('Briefpapier entfernen')).toBe(false)
+    })
 
+    becomes('POST', `${root}/remove`, stored)
     await person.click(screen.getByRole('button', { name: 'Briefpapier entfernen' }))
     await person.click(await screen.findByRole('button', { name: 'Entfernen' }))
     expect(await screen.findByText('Noch kein Briefpapier.')).toBeTruthy()
@@ -354,11 +440,7 @@ describe('the letter paper', () => {
     const room = await screen.findByLabelText('Raum oben auf Folgeseiten')
 
     expect(await screen.findByText(/Eine Änderung wird zuerst ein Entwurf/)).toBeTruthy()
-    serverSays(
-      'PUT',
-      `${root}/layout`,
-      withPaper(paper('a'), paper('a', { followingPagesTopMm: 80 })),
-    )
+    becomes('PUT', `${root}/layout`, withPaper(paper('a'), paper('a', { followingPagesTopMm: 80 })))
 
     for (const refused of ['14', '81', 'viel']) {
       await person.clear(room)
@@ -390,7 +472,7 @@ describe('the letter paper', () => {
     })
     expect(button('Einstellungen übernehmen')).toBeNull()
 
-    serverSays('PUT', `${root}/layout`, withPaper(null, paper('a', elsewhere)))
+    becomes('PUT', `${root}/layout`, withPaper(null, paper('a', elsewhere)))
     await person.clear(top())
     await person.type(top(), '52')
     await person.click(field('Nur Seite 1'))
@@ -597,7 +679,7 @@ describe('the letter paper', () => {
     const person = await show(withPaper(null, paper('a')))
 
     await person.click(await screen.findByLabelText('Weglassen'))
-    serverSays('PUT', `${root}/layout`, withPaper(null, paper('a', { senderLine: false })))
+    becomes('PUT', `${root}/layout`, withPaper(null, paper('a', { senderLine: false })))
 
     const letThrough = holdChanges()
 
@@ -609,7 +691,7 @@ describe('the letter paper', () => {
     const person = await show(withPaper(null, paper('a')))
 
     await screen.findByLabelText('Weglassen')
-    serverSays('PUT', `${root}/draft`, withPaper(null, paper('b')))
+    becomes('PUT', `${root}/draft`, withPaper(null, paper('b')))
 
     const letThrough = holdChanges()
 
@@ -622,7 +704,7 @@ describe('the letter paper', () => {
     const person = await show(withPaper(null, paper('a')))
 
     await screen.findByLabelText('Weglassen')
-    serverSays('PUT', `${root}/layout`, withPaper(null, paper('a', { footerRaiseMm: 8 })))
+    becomes('PUT', `${root}/layout`, withPaper(null, paper('a', { footerRaiseMm: 8 })))
 
     const letThrough = holdChanges()
 
@@ -638,6 +720,138 @@ describe('the letter paper', () => {
     expect(document.activeElement).toBe(raise())
   })
 
+  /** Every button and field that would change something, as it can be used. */
+  const open = () =>
+    ['Aktivieren', 'Entwurf verwerfen', 'Anderes Bild wählen', 'Briefpapier entfernen'].filter(
+      (name) => !screen.getByRole('button', { name }).matches(':disabled'),
+    )
+  const reads = () =>
+    calls.filter(({ method, path }) => method === 'GET' && path === '/settings/letterhead').length
+
+  it('is held until the state after a change is read, and writes once (#1365)', async () => {
+    const person = await show(withPaper(paper('a'), paper('b')))
+
+    await person.click(await screen.findByLabelText('Weglassen'))
+    becomes('PUT', `${root}/layout`, withPaper(paper('a'), paper('b', { senderLine: false })))
+
+    const before = reads()
+    const release = holdAnswer('GET', '/settings/letterhead')
+
+    await person.click(screen.getByRole('button', { name: 'Einstellungen übernehmen' }))
+    await waitFor(() => {
+      expect(reads()).toBe(before + 1)
+    })
+    expect(open()).toEqual([])
+    expect(raise().readOnly).toBe(true)
+    // It is kept by now, and the page does not ask for that once more.
+    expect(screen.getByText(/Die Einstellungen sind übernommen/)).toBeTruthy()
+    expect(screen.queryByText(/Erst übernehmen/)).toBeNull()
+    await person.click(screen.getByRole('button', { name: 'Einstellungen übernehmen' }))
+    expect(calls.filter((call) => call.method === 'PUT')).toHaveLength(1)
+
+    release()
+    await waitFor(() => {
+      expect(open()).toHaveLength(4)
+    })
+    expect(field('Weglassen').checked).toBe(true)
+    expect(button('Einstellungen übernehmen')).toBeNull()
+    expect(screen.queryByText(/Die Einstellungen sind übernommen/)).toBeNull()
+  })
+
+  it('stays as it was, held, where the new state cannot be read, until it can (#1365)', async () => {
+    const person = await show(withPaper(paper('a'), paper('b')))
+
+    await person.click(await screen.findByRole('button', { name: 'Aktivieren' }))
+    serverSays('POST', `${root}/activate`, withPaper(paper('b'), null))
+    serverSays('GET', '/settings/letterhead', { message: 'Gerade nicht.' }, 503)
+    await person.click(
+      within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Aktivieren' }),
+    )
+
+    expect(await screen.findByText(/ließ sich nicht laden/)).toBeTruthy()
+    expect(screen.queryByRole('alertdialog')).toBeNull()
+    expect(screen.getByText('Entwurf, noch nicht aktiv')).toBeTruthy()
+    expect(open()).toEqual([])
+    expect(raise().closest('fieldset[disabled]')).not.toBeNull()
+
+    serverSays('GET', '/settings/letterhead', withPaper(paper('b'), null))
+    await person.click(screen.getByRole('button', { name: 'Noch einmal laden' }))
+    await waitFor(() => {
+      expect(screen.queryByText('Entwurf, noch nicht aktiv')).toBeNull()
+    })
+    await waitFor(() => {
+      expect(locked('Briefpapier entfernen')).toBe(false)
+    })
+    expect(calls.filter((call) => call.method === 'POST')).toHaveLength(1)
+  })
+
+  it('shows what stands and not what was answered, where somebody else came after it (#1365)', async () => {
+    const person = await show(withPaper(null, paper('a')))
+
+    await person.click(await screen.findByLabelText('Weglassen'))
+    // Set back by somebody else before it is read: it looks as if nothing had changed.
+    serverSays('PUT', `${root}/layout`, withPaper(null, paper('a', { senderLine: false })))
+    await person.click(screen.getByRole('button', { name: 'Einstellungen übernehmen' }))
+
+    await waitFor(() => {
+      expect(field('Drucken').checked).toBe(true)
+    })
+    expect(button('Einstellungen übernehmen')).toBeNull()
+    expect(calls.filter((call) => call.method === 'PUT')).toHaveLength(1)
+  })
+
+  it('is held as well for whoever left the page during a change and came back (#1365)', async () => {
+    signedInAs('owner')
+    serverSays('GET', '/settings/letterhead', withPaper(paper('a'), paper('b')))
+
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const page = (
+      <QueryClientProvider client={client}>
+        <InRouter>
+          <LetterheadScreen />
+        </InRouter>
+      </QueryClientProvider>
+    )
+    const left = render(page)
+    const person = userEvent.setup()
+
+    await person.click(await screen.findByRole('button', { name: 'Entwurf verwerfen' }))
+    serverSays('POST', `${root}/discard`, withPaper(paper('a'), null))
+
+    const release = holdAnswer('POST', `${root}/discard`)
+
+    await person.click(await screen.findByRole('button', { name: 'Verwerfen' }))
+    left.unmount()
+    render(page)
+    await screen.findByRole('button', { name: 'Entwurf verwerfen' })
+    expect(open()).toEqual([])
+    // The letterhead beside it is another form, and is not saved.
+    expect(field('Straße').readOnly).toBe(false)
+
+    serverSays('GET', '/settings/letterhead', withPaper(paper('a'), null))
+    release()
+    await waitFor(() => {
+      expect(button('Entwurf verwerfen')).toBeNull()
+    })
+    await waitFor(() => {
+      expect(locked('Briefpapier entfernen')).toBe(false)
+    })
+  })
+
+  it('keeps what is typed for the draft when the paper in use goes', async () => {
+    const person = await show(withPaper(paper('a'), paper('b')))
+
+    await person.click(await screen.findByLabelText('Weglassen'))
+    becomes('POST', `${root}/remove`, withPaper(null, paper('b')))
+    await person.click(screen.getByRole('button', { name: 'Briefpapier entfernen' }))
+    await person.click(await screen.findByRole('button', { name: 'Entfernen' }))
+    await waitFor(() => {
+      expect(button('Briefpapier entfernen')).toBeNull()
+    })
+    expect(field('Weglassen').checked).toBe(true)
+    expect(button('Einstellungen übernehmen')).toBeTruthy()
+  })
+
   it('says on which pages it lies', async () => {
     const person = await show(withPaper(paper('a'), paper('b', { pages: 'first' })))
 
@@ -651,7 +865,7 @@ describe('the letter paper', () => {
   it('keeps what is typed in the letterhead when the paper changes', async () => {
     const person = await show(withPaper(null, paper('a')))
 
-    serverSays('POST', `${root}/discard`, stored)
+    becomes('POST', `${root}/discard`, stored)
     await person.type(await screen.findByLabelText('IBAN'), 'DE89')
     await person.click(await screen.findByRole('button', { name: 'Entwurf verwerfen' }))
     await person.click(await screen.findByRole('button', { name: 'Verwerfen' }))

@@ -1,5 +1,5 @@
 import type { LetterheadField, LetterPaperLayout } from '@opengewerk/domain'
-import { request, type RequestedFile, requestFile } from '@opengewerk/platform-web/sync'
+import { linkTo, request, type RequestedFile, requestFile } from '@opengewerk/platform-web/sync'
 
 /**
  * The letterhead of the business, as the server keeps it.
@@ -30,10 +30,21 @@ export interface LetterPaperView {
   readonly layout: LetterPaperLayout
 }
 
+/** What the letterhead is read under, its logo and its letter paper with it. */
+export const letterheadKey = ['letterhead'] as const
+
 const path = '/settings/letterhead'
 
-/** Where the logo can be looked at, for an `<img>` on the settings screen. */
-export const logoAddress = `${path}/logo`
+const logoPath = `${path}/logo`
+
+/**
+ * Where the logo can be looked at, for an `<img>` on the settings screen. The
+ * size in the address makes a new logo a new address, so the browser does not
+ * show the old one from its cache.
+ */
+export function logoAddress(sizeBytes: number): string {
+  return linkTo(`${logoPath}?size=${String(sizeBytes)}`)
+}
 
 export function letterhead(): Promise<LetterheadView> {
   return request<LetterheadView>(path)
@@ -55,7 +66,7 @@ export function saveLetterhead(
  * bytes and refuses anything else, whatever the type says.
  */
 export function uploadLogo(file: Blob): Promise<LetterheadView> {
-  return request<LetterheadView>(logoAddress, {
+  return request<LetterheadView>(logoPath, {
     method: 'PUT',
     body: file,
     headers: { 'Content-Type': file.type || 'application/octet-stream' },
@@ -63,14 +74,14 @@ export function uploadLogo(file: Blob): Promise<LetterheadView> {
 }
 
 export function removeLogo(): Promise<LetterheadView> {
-  return request<LetterheadView>(logoAddress, { method: 'DELETE' })
+  return request<LetterheadView>(logoPath, { method: 'DELETE' })
 }
 
 const paperPath = `${path}/paper`
 
 /** Where a letter paper can be looked at. The hash makes a new picture a new address. */
 export function paperAddress(which: 'active' | 'draft', paper: LetterPaperView): string {
-  return `${paperPath}/${which}?v=${paper.sha256}`
+  return linkTo(`${paperPath}/${which}?v=${paper.sha256}`)
 }
 
 /**

@@ -35,17 +35,26 @@ import {
   generationOfAddress,
   generationOfPasskey,
   revokeCredentials,
+  hasConfirmedApp,
   reinstateConfirmedApp,
   revokedSince,
   secondStepStands,
+  sessionStands,
   writePassword,
   withdrawUnconfirmedApp,
   sessionRevoked,
   theSession,
 } from './credentials.js'
+import {
+  closeNoted,
+  goneSession,
+  type NotedClosing,
+  noteClosingOf,
+  noteClosingOfRevoked,
+} from './closings.js'
 import { holdAccount } from './hold-account.js'
 import { endOtherSessions } from './other-sessions.js'
-import { markUsed, recordAdded, recordWithdrawn } from './passkeys.js'
+import { markUsed, recordAdded, recordWithdrawn, takeBackPasskey } from './passkeys.js'
 import { shortestPassword } from './password.js'
 import { recordPasswordReset, waitingAfterReset, waitsAfterReset } from './password-resets.js'
 import {
@@ -60,13 +69,9 @@ import {
   secondFactorSessionRequired,
 } from './second-factor.js'
 import { renewSession, sessionLifetimes } from './session-lifetime.js'
-import {
-  carryStretch,
-  endStretchesOfTakenOut,
-  endStretchesOrLeaveThem,
-  firstOf,
-} from './session-sweep.js'
+import { carryStretch, firstOf } from './session-sweep.js'
 import { clearCodesAtSignIn, reserveCodeAtSignIn } from './sign-in-codes.js'
+import { longEnough, waitAtMost } from './wait-at-most.js'
 
 export { sessionLifetimes } from './session-lifetime.js'
 
@@ -217,6 +222,9 @@ export const disabledPaths: readonly string[] = [
   '/revoke-session',
   '/revoke-sessions',
   '/revoke-other-sessions',
+  // The sign out of better-auth: it answers that it worked also where the
+  // session could not be ended. Ours says so (`AuthenticationController`).
+  '/sign-out',
   '/sign-up/email',
   '/sign-in/social',
   '/link-social',
@@ -283,6 +291,15 @@ const replacingSession = '/change-password'
  * Server side only; nothing a client sends reaches it.
  */
 const generationAtStart = 'openGewerkCredentialGeneration'
+
+/**
+ * Where the moment the person has waited long enough is kept for all the
+ * sessions one request takes out (`untilOf`), on the same context.
+ */
+const waitingUntil = 'platformWaitingUntil'
+
+/** Where what one request still closes is kept, on the same context (`oneAfterAnother`). */
+const closingUnderWay = 'platformClosingUnderWay'
 
 /** The route that answers with the session of the cookies, or with none. */
 const askingForTheSession = '/get-session'
@@ -435,6 +452,9 @@ export function createAuthentication({
   secondFactorNotice,
 }: AuthenticationOptions): Authentication {
   const party = relyingParty(trustedOrigins)
+
+  /** What a session better-auth takes out leaves to be closed, from one hook to the next. */
+  const closingOf = new WeakMap<object, { readonly closing: NotedClosing; readonly until: Date }>()
 
   const authentication = betterAuth({
     appName: application.name,
@@ -648,34 +668,58 @@ export function createAuthentication({
         delete: {
           // A session better-auth takes out itself, the one whose cookie came
           // back after it ran out above all, closes its stretch of work in the
-          // tenant like the sweep does (opengewerk#1029). After the row went,
-          // as everywhere a session that may still be valid ends: closed first,
-          // a delete that failed would leave it working without a stretch,
-          // while a close that fails after the delete leaves an orphan the next
-          // pass of the sweep closes. Our own routes that end a session close
-          // it themselves and delete without better-auth.
-          after: async (session, context) => {
-            const { activeTenantId } = session as { activeTenantId?: string | null }
+          // tenant like the sweep does (opengewerk#1029). The row goes here and
+          // not with better-auth, which then finds none any more: what is to be
+          // closed has to be noted in the transaction the row goes with
+          // (opengewerk#1403), and better-auth hands none in. A delete that
+          // fails leaves the session as it was. Our own routes that end a
+          // session delete without better-auth.
+          //
+          // Nothing waits for a log here: better-auth calls this for one
+          // session after the other, and writes a new password only after
+          // the last. Behind a busy log the old password and the devices
+          // still in line would go on working for as long as that is busy.
+          before: async (session, context) => {
             // What took it out names the reason, and the person did it: the
-            // app set up, a new password, a password reset through its link.
+            // app set up, a new password or a password reset through its link.
             // A session that had run out already names none, also when its
             // cookie came back on one of those routes, which then refuses: it
-            // ran out, and nothing the route would do happened.
-            const ranOut = new Date(session.expiresAt).getTime() <= Date.now()
-            const reason = ranOut ? undefined : endingReasons[context?.path ?? '']
+            // ran out, and nothing the route would do happened (`closeNoted`).
+            const reason = endingReasons[context?.path ?? '']
+            const until = untilOf(context)
+            const closing = await database.forInstance(async (tx) => {
+              const [gone] = await tx
+                .delete(authSessions)
+                .where(eq(authSessions.id, session.id))
+                .returning({ ...goneSession, at: sql<Date | string>`clock_timestamp()` })
 
-            await endStretchesOrLeaveThem(
-              database,
-              [
-                {
-                  id: session.id,
-                  userId: session.userId,
-                  tenantId: activeTenantId ?? null,
-                  expiresAt: new Date(session.expiresAt),
-                },
-              ],
-              reason === undefined ? {} : { reason, actor: session.userId },
-            )
+              return gone
+                ? noteClosingOf(
+                    tx,
+                    [gone],
+                    new Date(gone.at),
+                    reason === undefined
+                      ? { reason: 'session.end' }
+                      : { reason, actor: session.userId },
+                  )
+                : null
+            }, session.userId)
+
+            if (closing) {
+              closingOf.set(session, { closing, until })
+            }
+          },
+          // Once the request has written all it writes, also where it failed:
+          // the session is gone either way. The same object as above.
+          after: async (session, context) => {
+            const left = closingOf.get(session)
+
+            if (left) {
+              await waitAtMost(
+                oneAfterAnother(context, () => closeNoted(database, left.closing)),
+                left.until,
+              )
+            }
           },
         },
       },
@@ -981,6 +1025,18 @@ export function createAuthentication({
             if (ctx.path === confirmingTheApp && ctx.context.session) {
               const { session, user } = ctx.context.newSession
 
+              // Taken or begun anew while it was being confirmed: nothing is
+              // set up, so nothing is recorded or told, and the account asks
+              // for no code of it.
+              if (!(await hasConfirmedApp(database, user.id))) {
+                await withdrawUnconfirmedApp(database, user.id)
+
+                throw new APIError('UNAUTHORIZED', {
+                  code: 'SESSION_REVOKED',
+                  message: sessionRevoked,
+                })
+              }
+
               // A second confirmation sent together with this one may have
               // taken the app back (`reinstateConfirmedApp`). Switched on
               // again, it ends what setting it up ends.
@@ -1009,7 +1065,7 @@ export function createAuthentication({
         }
 
         if (ctx.path === '/passkey/verify-registration') {
-          await afterRegistration(ctx.context.returned, await getSessionFromCtx(ctx))
+          await afterRegistration(ctx.context.returned, () => getSessionFromCtx(ctx))
 
           return
         }
@@ -1267,29 +1323,39 @@ export function createAuthentication({
    * A passkey that cannot be put into the log, or told of, does not stay. A key
    * nobody can see come is the very thing the log is there to prevent, so it
    * is taken back, what some tenants already wrote down is closed as
-   * removed, and the registration answers with an error.
+   * removed, and the registration answers with an error. So is one of which
+   * nobody can say whether its session still stands.
    */
   async function afterRegistration(
     returned: unknown,
-    found: Awaited<ReturnType<typeof getSessionFromCtx>>,
+    ofTheSession: () => ReturnType<typeof getSessionFromCtx>,
   ): Promise<void> {
-    if (!found || isAPIError(returned) || !isStoredPasskey(returned)) {
+    if (isAPIError(returned) || !isStoredPasskey(returned)) {
       return
     }
 
     const stored = { id: returned.id, name: returned.name ?? 'Passkey' }
+    let found: Awaited<ReturnType<typeof getSessionFromCtx>> = null
+    const takeBack = () =>
+      takeBackPasskey(database, returned.userId, stored.id, found?.session.id ?? null)
+    let stands: boolean
 
     try {
-      await recordAdded(database, returned.userId, stored)
-      await passkeyNotice?.(
-        { id: found.user.id, email: found.user.email, name: found.user.name },
-        stored,
-      )
+      found = await ofTheSession()
+      // The session was looked at before the passkey was stored. Had its
+      // credentials been taken back in between, the key would outlive them.
+      stands = found !== null && (await sessionStands(database, returned.userId, found.session.id))
+
+      if (found !== null && stands) {
+        await recordAdded(database, returned.userId, stored)
+        await passkeyNotice?.(
+          { id: found.user.id, email: found.user.email, name: found.user.name },
+          stored,
+        )
+      }
     } catch (error) {
       console.error('Ein neuer Passkey ließ sich nicht festhalten oder melden.', error)
-      await database.forInstance((tx) =>
-        tx.delete(authPasskeys).where(eq(authPasskeys.id, stored.id)),
-      )
+      await takeBack()
       await recordWithdrawn(database, returned.userId, stored.id).catch((closing: unknown) => {
         console.error(
           'Ein zurückgenommener Passkey ließ sich nicht als gelöscht festhalten.',
@@ -1301,6 +1367,12 @@ export function createAuthentication({
         code: 'PASSKEY_NOT_RECORDED',
         message: access.sentences.passkeyNotRecorded,
       })
+    }
+
+    if (!stands) {
+      await takeBack()
+
+      throw new APIError('UNAUTHORIZED', { code: 'SESSION_REVOKED', message: sessionRevoked })
     }
   }
 
@@ -1389,6 +1461,50 @@ async function timeOfTheDatabase(database: Database): Promise<Date> {
 }
 
 /**
+ * The moment the person of a request has waited long enough, the same for every
+ * session it takes out: better-auth takes out one after the other, and they wait
+ * once for all of them. It copies its context for each request.
+ */
+function untilOf(context: { readonly context: unknown } | null | undefined): Date {
+  const request = context?.context as Record<string, unknown> | undefined
+  const known = request?.[waitingUntil]
+
+  if (known instanceof Date) {
+    return known
+  }
+
+  const until = longEnough()
+
+  if (request) {
+    request[waitingUntil] = until
+  }
+
+  return until
+}
+
+/**
+ * Does this once everything of the kind the same request began before is done.
+ * Once the person has waited long enough nobody waits for the work any more, and
+ * the next begins: each holds a connection for as long as the log is busy, and
+ * somebody with a dozen devices would take all of the pool. The work catches
+ * what goes wrong in it.
+ */
+function oneAfterAnother(
+  context: { readonly context: unknown } | null | undefined,
+  work: () => Promise<void>,
+): Promise<void> {
+  const request = context?.context as Record<string, unknown> | undefined
+  const before = request?.[closingUnderWay]
+  const all = before instanceof Promise ? before.then(work) : work()
+
+  if (request) {
+    request[closingUnderWay] = all
+  }
+
+  return all
+}
+
+/**
  * Ends every session of an account that carries no second factor, apart from
  * the one named, once the account has the app (opengewerk-haustechnik#360).
  * As a new password ends the other sessions: the rows go, and with them the
@@ -1404,9 +1520,10 @@ async function timeOfTheDatabase(database: Database): Promise<Date> {
  * left open, it would say the person still works there until the sweep of
  * sessions found it and named the wrong reason and time. The rows go first so
  * that the sessions end whatever happens next; a stretch closed first would
- * leave a session working without one should the delete fail, while a close
- * that fails after the delete leaves an orphan the next pass of the sweep
- * closes. A session that had run out already ends its stretch when it ran out.
+ * leave a session working without one should the delete fail, while one that
+ * cannot be closed after the delete stays noted for the next pass
+ * (opengewerk#1403). A session that had run out already ends its stretch when it
+ * ran out.
  */
 async function endSessionsWithoutSecondFactor(
   database: Database,
@@ -1414,7 +1531,8 @@ async function endSessionsWithoutSecondFactor(
   keep: string,
   appSetUp: boolean,
 ): Promise<void> {
-  const { ended, at } = await database.forInstance(async (tx) => {
+  const until = longEnough()
+  const closing = await database.forInstance(async (tx) => {
     if (!appSetUp) {
       await holdAccount(tx, userId)
 
@@ -1433,14 +1551,12 @@ async function endSessionsWithoutSecondFactor(
             ),
           ),
         )
-        .returning({
-          id: authSessions.id,
-          tenantId: authSessions.activeTenantId,
-          expiresAt: authSessions.expiresAt,
-          at: sql<Date | string>`clock_timestamp()`,
-        })
+        .returning({ ...goneSession, at: sql<Date | string>`clock_timestamp()` })
 
-      return { ended: rows, at: firstOf(rows) }
+      return noteClosingOf(tx, rows, firstOf(rows), {
+        reason: 'session.second-factor',
+        actor: userId,
+      })
     }
 
     const [account] = await tx
@@ -1449,7 +1565,7 @@ async function endSessionsWithoutSecondFactor(
       .where(eq(authUsers.id, userId))
 
     if (account?.app !== true) {
-      return { ended: [], at: new Date() }
+      return null
     }
 
     const revoked = await revokeCredentials(
@@ -1458,13 +1574,8 @@ async function endSessionsWithoutSecondFactor(
       or(theSession(keep), eq(authSessions.secondFactor, true)) ?? theSession(keep),
     )
 
-    return { ended: revoked.ended, at: revoked.at }
+    return noteClosingOfRevoked(tx, userId, revoked, 'second-factor.app')
   }, userId)
 
-  await endStretchesOfTakenOut(
-    database,
-    ended.map((session) => ({ ...session, userId })),
-    at,
-    { reason: appSetUp ? 'second-factor.app' : 'session.second-factor', actor: userId },
-  )
+  await waitAtMost(closeNoted(database, closing), until)
 }

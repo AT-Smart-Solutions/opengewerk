@@ -17,7 +17,7 @@ import { eachInTurn } from './each-in-turn.js'
 import { holdAccount } from './hold-account.js'
 import { leaveNote, noteUnder, notesOf, takeNoteAway } from './notes.js'
 import { endSessionsFromBefore } from './other-sessions.js'
-import { waitAtMost } from './wait-at-most.js'
+import { longEnough, waitAtMost } from './wait-at-most.js'
 
 /**
  * The passkeys of an account (#167, #248): the list under "Konto", renaming
@@ -103,7 +103,16 @@ async function recordChange(
         database.forTenant({ tenantId, userId, reason }, (tx) =>
           tx
             .insert(memberPasskeys)
-            .values({ tenantId, userId, passkeyId: passkey.id, name: passkey.name, removedAt })
+            .values({
+              tenantId,
+              userId,
+              passkeyId: passkey.id,
+              name: passkey.name,
+              removedAt,
+              // One the tenant only hears of by its end did not come to it after
+              // that (opengewerk#1403).
+              ...(removedAt === null ? {} : { createdAt: removedAt }),
+            })
             .onConflictDoUpdate({
               target: [memberPasskeys.tenantId, memberPasskeys.passkeyId],
               set: {
@@ -322,12 +331,15 @@ export async function finishRemovals(database: Database): Promise<void> {
  * session says which key that was (`endOtherSessions`). Ended after it, a
  * failure in between would leave them (opengewerk#1377). The session that
  * deletes it stays.
+ *
+ * The person waits until `until`, also where it has to look a second time.
  */
 export async function removePasskey(
   database: Database,
   userId: string,
   passkeyId: string,
   sessionId: string,
+  until = longEnough(),
 ): Promise<{ readonly id: string } | null> {
   const removed = await database.forInstance(async (tx) => {
     // The account before what belongs to it, as a reset of the second factor
@@ -351,7 +363,7 @@ export async function removePasskey(
   }, userId)
 
   if (removed) {
-    await closeAndTell(database, passkeyId, removed)
+    await closeAndTell(database, passkeyId, removed, until)
 
     return { id: passkeyId }
   }
@@ -361,7 +373,7 @@ export async function removePasskey(
   const note = await noteUnder<Removal>(database, removalNote(passkeyId), userId)
 
   if (note?.value.userId === userId) {
-    await waitAtMost(tellWhereItWorks(database, passkeyId, note.value, note.at))
+    await waitAtMost(tellWhereItWorks(database, passkeyId, note.value, note.at), until)
 
     return { id: passkeyId }
   }
@@ -395,7 +407,7 @@ export async function removePasskey(
     }, userId)
 
     if (left) {
-      await closeAndTell(database, passkeyId, left)
+      await closeAndTell(database, passkeyId, left, until)
 
       return { id: passkeyId }
     }
@@ -404,12 +416,12 @@ export async function removePasskey(
     // same request sent twice. What that one left is looked at anew: a session
     // that signed in after it is not ended with those from before. The passkey
     // was there when this was asked, so it is confirmed as gone either way.
-    return (await removePasskey(database, userId, passkeyId, sessionId)) ?? { id: passkeyId }
+    return (await removePasskey(database, userId, passkeyId, sessionId, until)) ?? { id: passkeyId }
   }
 
   const left =
     found !== null &&
-    (await endSessionsFromBefore(database, userId, gone, sessionId, 'passkey.remove'))
+    (await endSessionsFromBefore(database, userId, gone, sessionId, 'passkey.remove', until))
 
   return left ? { id: passkeyId } : null
 }
@@ -442,6 +454,64 @@ interface LeftOfRemoval {
 }
 
 /**
+ * Takes a passkey back that was stored a moment ago and may not stay
+ * (opengewerk#1399). Whoever holds it may have signed in with it already, so
+ * the sessions of the account go as they do when one is removed
+ * (`removePasskey`), all but the one that asked for it, and that one only
+ * while its own credentials stand.
+ *
+ * All of them, and also where the passkey is gone by now: which passkey a
+ * session goes back to is not on record. One that began with this one may have
+ * been replaced since, by confirming an app for instance, or have removed the
+ * passkey itself, which keeps the session that does so.
+ *
+ * The passkey goes first and by itself: that waits for nobody who holds the
+ * account, and what kept the registration from going on may be just that. A
+ * sign in that read the passkey before is refused by the count that follows.
+ * Each step is tried once more where it fails: nobody else would take it.
+ */
+export async function takeBackPasskey(
+  database: Database,
+  userId: string,
+  passkeyId: string,
+  sessionId: string | null,
+): Promise<void> {
+  const until = longEnough()
+  const remove = () =>
+    database.forInstance((tx) => tx.delete(authPasskeys).where(eq(authPasskeys.id, passkeyId)))
+  // The account is counted up by the time this is asked.
+  const staying =
+    sessionId === null
+      ? null
+      : (and(
+          theSession(sessionId),
+          sql`${authSessions.credentialGeneration} = (select ${authUsers.credentialGeneration} - 1 from ${authUsers} where ${authUsers.id} = ${userId})`,
+        ) ?? null)
+  const endSessions = () =>
+    database.forInstance(
+      async (tx) =>
+        noteClosingOfRevoked(
+          tx,
+          userId,
+          await revokeCredentials(tx, userId, staying),
+          'passkey.remove',
+        ),
+      userId,
+    )
+
+  await remove().catch(remove)
+
+  try {
+    await waitAtMost(closeNoted(database, await endSessions().catch(endSessions)), until)
+  } catch (error) {
+    console.error(
+      'Die Anmeldungen neben einem zurückgenommenen Passkey ließen sich nicht beenden.',
+      error,
+    )
+  }
+}
+
+/**
  * What goes with a passkey, in the transaction it goes in: every session of the
  * account that does not stay, and the notes of what is left to be told and
  * closed.
@@ -470,9 +540,11 @@ async function closeAndTell(
   database: Database,
   passkeyId: string,
   { removal, at, closing }: LeftOfRemoval,
+  until: Date,
 ): Promise<void> {
   await waitAtMost(
     closeNoted(database, closing).then(() => tellWhereItWorks(database, passkeyId, removal, at)),
+    until,
   )
 }
 

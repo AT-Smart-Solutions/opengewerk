@@ -22,6 +22,14 @@ pnpm run test --filter=@opengewerk/domain --force -- --coverage
 
 Die Tabelle steht danach im Terminal, der Bericht unter `coverage/` im Paket. Bei einem roten Test entsteht beides nicht. Ohne `--force` wiederholt Turborepo nach einem unveränderten Lauf nur dessen Ausgabe. In der CI misst der Job "Codeabdeckung" alle Pakete, führt ihre Teilberichte zu einem zusammen und meldet ihn an GitHub, das ihn am Pull Request mit `main` vergleicht. Eine Mindestzahl gibt es nicht. Pull Requests aus Forks und von Dependabot werden nicht gemessen, weil ihr Token das Ergebnis nicht melden darf. Ein roter Test hält diesen Job nicht auf; ob die Tests bestehen, entscheidet "Typprüfung, Lint und Tests". Ein neues Paket mit Tests gehört in die Matrix des Jobs, sonst wird "Codeabdeckung zusammenführen" rot und nennt es.
 
+Derselbe Stand ergibt beim Bauen dieselben Dateien, Byte für Byte, auch in einem anderen Ordner. Nachprüfen lässt es sich mit zwei Klonen desselben Commits: in beiden `pnpm install --frozen-lockfile` und `pnpm run build --force`, dann in beiden dieser Befehl, und beide Ausgaben sind gleich (zuletzt geprüft am 27.12.2026 mit `7dc7fe27a`):
+
+```bash
+find packages -type d -name node_modules -prune -o -type f -path '*/dist/*' -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum
+```
+
+Das gilt für das, was aus dem Quelltext entsteht. Die Abbilder darum herum tragen Zeitstempel und unterscheiden sich von Bau zu Bau; welches Abbild zu einer Fassung gehört, sagen Digest und Signatur.
+
 An der Oberfläche arbeitet man mit zwei Prozessen nebeneinander: der Server auf Port 23700, und daneben
 
 ```bash
@@ -158,7 +166,7 @@ Was diese Vorlage bewusst noch nicht kann: Skonto, Reverse Charge mit den Angabe
 Ein PDF lokal ansehen geht mit demselben Renderer wie im Betrieb:
 
 ```bash
-docker run -d --rm --name renderer -p 127.0.0.1:3999:3000 -e TOKEN=probe ghcr.io/browserless/chromium:v2.67.0@sha256:33a1c40c9da0801c2ef9a8c360c20289081c245e1e23ed585f2d14205e87c7d9
+docker run -d --rm --name renderer -p 127.0.0.1:3999:3000 -e TOKEN=probe ghcr.io/browserless/chromium:v2.68.0@sha256:73ac8ef8dad161361ca3c4f1087db845670690b593861e7147f0d9b8ab02ceb4
 ```
 
 und dann `RENDERER_URL=http://127.0.0.1:3999` und `RENDERER_TOKEN=probe` für den Server. Die Tests der Route arbeiten mit einem Ersatz, der feste Bytes zurückgibt. Den echten Renderer fragen in der CI zwei Jobs: der zur E-Rechnung, der mit ihm Muster für Mustang druckt, und der Betrieb über Docker Compose, der aus dem Standardstapel ein PDF holt.
@@ -349,7 +357,7 @@ Die Dateien eines Betriebs hängen dort, worum es in ihnen geht (Feature-Glieder
 
 **Fotos werden auf dem Gerät kleiner, bevor sie irgendwohin gehen.** Auf 2048 Pixel an der langen Kante und JPEG, meist unter einem Megabyte, dazu eine Vorschau mit 320 Pixeln für die Listen. Wer das Original braucht, setzt "Fotos in voller Größe behalten". Jede Datei darf bis zu 25 MB groß sein; das wissen Gerät und Server aus derselben Zahl in `domain`, eine zu große Datei wird also schon beim Auswählen genannt. Wie viel in einer Stunde abgelegt wird, ist ebenfalls begrenzt: ein Konto bis 1 GB, alle eines Betriebs zusammen bis 5 GB. Bleiben auf dem Datenträger der Dateien weniger als 2 GB frei, legt niemand mehr etwas ab, damit Datenbank, Drucke und Sicherung weiterlaufen. Was an einer der Grenzen hängt, bleibt auf dem Gerät und geht mit einem späteren Abgleich hoch.
 
-**Ohne Netz geht es genauso.** Das Foto aus dem Keller liegt auf dem Gerät, steht schon in der Liste und geht beim nächsten Abgleich hoch, die Datei vor der Fassung, die sie nennt. Vorschaubilder behält das Gerät, die großen Dateien holt es erst, wenn jemand eine öffnet.
+**Ohne Netz geht es genauso.** Das Foto aus dem Keller liegt auf dem Gerät, steht schon in der Liste und geht beim nächsten Abgleich hoch, die Datei vor der Fassung, die sie nennt. Eine Datei, die niemand nennt, hält der Server 30 Tage ab dem letzten Hochladen (#1388). Kommt die Fassung erst später, etwa nach Wochen ohne Netz, schickt das Gerät die Datei deshalb nach 20 Tagen noch einmal. Die Tage zählt es mit seiner eigenen Uhr: Stellt sie jemand dazwischen um mehr als zehn Tage zurück, kann die Datei auf dem Server schon weg sein. Dann kommt die Fassung als Konflikt zurück, und die Datei liegt weiter auf dem Gerät. Vorschaubilder behält das Gerät, die großen Dateien holt es erst, wenn jemand eine öffnet.
 
 **Eine Datei ist kein Sonderfall der Mandantentrennung.** Hochgeladen wird nach Hash über `PUT /files/:sha256`, ausgeliefert nur nach der Kennung der Fassung (`GET /attachments/versions/:id/content` und `/preview`) und nur, wenn die Ablage dem Betrieb gehört und nicht entfernt ist. Ein fremder Betrieb bekommt eine Datei weder über die Kennung noch über den Hash. Im eigenen Betrieb nennt eine Fassung eine Datei nur, wenn die Person sie selbst abgelegt hat oder eine Fassung, die sie öffnen kann, sie schon nennt; ein Hash allein ist kein Beweis, die Datei zu haben. Ob eine Datei im Browser angezeigt oder heruntergeladen wird, entscheiden ihre ersten Bytes und nicht ihr Name: angezeigt werden nur erkannte Bilder und PDF. Als Foto im Format HEIC oder HEIF gilt eine Datei ebenso nur, wenn ihre ersten Bytes es zeigen. Die Rechte sind `attachment.read` und `attachment.write`, beide für alle Rollen. Die Sicherung nimmt die Dateien mit, der CI-Job "Sicherung und Rückspielen" prüft das an einer abgelegten Datei samt Fassung.
 

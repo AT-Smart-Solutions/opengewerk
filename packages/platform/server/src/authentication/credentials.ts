@@ -12,7 +12,8 @@ import {
   authUsers,
   authVerifications,
 } from '../schema.js'
-import { endStretchesOfTakenOut, endStretchesOrLeaveThem } from './session-sweep.js'
+import { closeNoted, goneSession, noteClosingOf, noteClosingOfRevoked } from './closings.js'
+import { longEnough, waitAtMost } from './wait-at-most.js'
 
 /**
  * The count of an account's credentials, against a session written after
@@ -112,6 +113,8 @@ export async function revokeCredentials(
  * (opengewerk#1029), as the hook does for those better-auth takes out itself:
  * a change that keeps the other devices signed in leaves them to this, the
  * one that asks included. A session that had run out already ends as run out.
+ * That they are to be closed, and as what, is noted with the password
+ * (opengewerk#1403).
  */
 export async function writePassword(
   database: Database,
@@ -119,6 +122,7 @@ export async function writePassword(
   hash: string,
   asking: unknown,
 ): Promise<number | null> {
+  const until = longEnough()
   const revoked = await database.forInstance(async (tx) => {
     // Not `for update`, since no key of the account changes: that one would
     // also wait for whoever only points at the account. Somebody choosing a
@@ -144,45 +148,46 @@ export async function writePassword(
       return null
     }
 
-    return revokeCredentials(tx, userId)
+    // An app whose setup began under the old password and was never confirmed:
+    // confirming it asks for no password, and whoever began it has its secret.
+    const begun = await tx
+      .delete(authTwoFactors)
+      .where(and(eq(authTwoFactors.userId, userId), eq(authTwoFactors.verified, false)))
+      .returning({ id: authTwoFactors.id })
+
+    // Where it is being confirmed right now, the account has the app already
+    // (`withdrawUnconfirmedApp`) and would ask for a code nobody can give. Not
+    // where another one is left: two setups at once leave two rows.
+    if (begun.length > 0) {
+      await tx
+        .update(authUsers)
+        .set({ twoFactorEnabled: false })
+        .where(
+          and(
+            eq(authUsers.id, userId),
+            notExists(
+              tx
+                .select({ id: authTwoFactors.id })
+                .from(authTwoFactors)
+                .where(eq(authTwoFactors.userId, userId)),
+            ),
+          ),
+        )
+    }
+
+    const { generation, ...gone } = await revokeCredentials(tx, userId)
+    const reason = asking === undefined ? 'password.reset' : 'password.change'
+
+    return { generation, closing: await noteClosingOfRevoked(tx, userId, gone, reason) }
   }, userId)
 
   if (revoked === null) {
     return null
   }
 
-  await endStretchesOfRevoked(
-    database,
-    userId,
-    revoked,
-    asking === undefined ? 'password.reset' : 'password.change',
-  )
+  await waitAtMost(closeNoted(database, revoked.closing), until)
 
   return revoked.generation
-}
-
-/**
- * Closes the stretches of work of the sessions a count of the credentials
- * took out, measured at the moment they went (`at`): those at work under the
- * reason of what took them out and in the person's name, those that had run
- * out already as run out. An access past its end ends its stretch with
- * itself (`endStretchesOf`), and a close that fails is left to the pass
- * (`endStretchesOrLeaveThem`).
- */
-export async function endStretchesOfRevoked(
-  database: Database,
-  userId: string,
-  revoked: Pick<Awaited<ReturnType<typeof revokeCredentials>>, 'ended' | 'at'>,
-  reason: string,
-  // Who closes them, the person unless somebody else acts (opengewerk#1048).
-  actor: string = userId,
-): Promise<void> {
-  await endStretchesOfTakenOut(
-    database,
-    revoked.ended.map((session) => ({ ...session, userId })),
-    revoked.at,
-    { reason, actor },
-  )
 }
 
 /** The session that is named, as what `keep` takes. */
@@ -281,6 +286,33 @@ export async function secondStepStands(
 }
 
 /**
+ * Whether a session is still there and has the count of its account, for what
+ * it just wrote and a revocation takes away: a passkey stored while the second
+ * factor was reset came too late to go with the others (opengewerk#1399). Read
+ * under the lock a revocation takes, so that one under way is waited for; one
+ * that comes later finds what was written.
+ */
+export async function sessionStands(
+  database: Database,
+  userId: string,
+  sessionId: string,
+): Promise<boolean> {
+  return database.forInstance(async (tx) => {
+    const [account] = await tx
+      .select({ generation: authUsers.credentialGeneration })
+      .from(authUsers)
+      .where(eq(authUsers.id, userId))
+      .for('share')
+    const [session] = await tx
+      .select({ generation: authSessions.credentialGeneration })
+      .from(authSessions)
+      .where(and(theSession(sessionId), eq(authSessions.userId, userId)))
+
+    return account !== undefined && session?.generation === account.generation
+  }, userId)
+}
+
+/**
  * Takes an app back that was being set up when a revocation overtook it.
  * better-auth marks the account as having the app before it writes the
  * session that confirms it, and the app is confirmed only after that session:
@@ -345,15 +377,35 @@ export async function reinstateConfirmedApp(database: Database, userId: string):
 }
 
 /**
+ * Whether the account has an app that is confirmed. better-auth confirms one
+ * after it wrote the session for it, and does not notice when the app is gone
+ * by then: a new password or a reset took it in between.
+ */
+export async function hasConfirmedApp(database: Database, userId: string): Promise<boolean> {
+  const found = await database.forInstance(
+    (tx) =>
+      tx
+        .select({ id: authTwoFactors.id })
+        .from(authTwoFactors)
+        .where(and(eq(authTwoFactors.userId, userId), eq(authTwoFactors.verified, true))),
+    userId,
+  )
+
+  return found.length > 0
+}
+
+/**
  * Takes a session whose credentials were taken back out of the database, and
  * says whether it went. Asked again as it is deleted: better-auth reads a
  * session and its account in two queries, and a revocation that keeps the
  * session and gives it the new count can come in between. Such a session
- * fits its account at the time it would go, and stays.
+ * fits its account at the time it would go, and stays. What it had open in a
+ * tenant ends with it (opengewerk#1029).
  */
 export async function endRevokedSession(database: Database, sessionId: string): Promise<boolean> {
-  const ended = await database.forInstance((tx) =>
-    tx
+  const until = longEnough()
+  const ended = await database.forInstance(async (tx) => {
+    const [gone] = await tx
       .delete(authSessions)
       .where(
         and(
@@ -361,18 +413,18 @@ export async function endRevokedSession(database: Database, sessionId: string): 
           sql`${authSessions.credentialGeneration} is distinct from (select ${authUsers.credentialGeneration} from ${authUsers} where ${authUsers.id} = ${authSessions.userId})`,
         ),
       )
-      .returning({
-        id: authSessions.id,
-        userId: authSessions.userId,
-        tenantId: authSessions.activeTenantId,
-        expiresAt: authSessions.expiresAt,
-      }),
-  )
+      .returning({ ...goneSession, at: sql<Date | string>`clock_timestamp()` })
 
-  // What it had open in a tenant ends with it (opengewerk#1029).
-  await endStretchesOrLeaveThem(database, ended, { reason: 'session.revoke' })
+    return gone
+      ? {
+          closing: await noteClosingOf(tx, [gone], new Date(gone.at), { reason: 'session.revoke' }),
+        }
+      : null
+  })
 
-  return ended.length > 0
+  await waitAtMost(closeNoted(database, ended?.closing ?? null), until)
+
+  return ended !== null
 }
 
 /** What somebody is told whose session ended with a change of the credentials. */

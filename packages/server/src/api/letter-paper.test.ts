@@ -734,6 +734,50 @@ describe('the states of a letter paper', () => {
   )
 })
 
+describe('a change of the letter paper', () => {
+  const draftOf = async () => seenOf((await papers()).draft as Paper)
+
+  it.each([
+    ['uploaded', () => Promise.resolve(upload(pictureB))],
+    ['laid out anew', async () => setTop(60, await draftOf())],
+    ['activated', async () => decide('activate', await draftOf())],
+    ['dropped', async () => decide('discard', await draftOf())],
+    ['taken away', async () => decide('remove', seenOf((await papers()).active as Paper))],
+  ])('has the upload of a logo go through while it is %s (#1388)', async (_what, change) => {
+    await use(pictureA)
+    await upload(pictureB).expect(200)
+
+    // What an upload does: the lock of the files first, then the row.
+    const logo = await admin.connect()
+
+    try {
+      await logo.query('begin')
+      await logo.query("select set_config('app.tenant_id', $1, true)", [north.id])
+      await logo.query('select public.file_naming_lock($1::uuid)', [north.id])
+
+      const pid = Number(
+        (await logo.query<{ pid: number }>('select pg_backend_pid() as pid')).rows[0]?.pid,
+      )
+      const changed = change().then((answer) => answer.status)
+
+      await vi.waitFor(async () => {
+        const waiting = await admin.query(
+          'select 1 from pg_stat_activity where $1 = any (pg_blocking_pids(pid))',
+          [pid],
+        )
+
+        expect(waiting.rows).toHaveLength(1)
+      })
+      await logo.query("update letterheads set city = 'Bremen' where tenant_id = $1", [north.id])
+      await logo.query('commit')
+      expect(await changed).toBe(200)
+    } finally {
+      await logo.query('rollback')
+      logo.release()
+    }
+  })
+})
+
 describe('the preview', () => {
   it('shows the draft on two pages with the letterhead of the business, and keeps nothing', async () => {
     const count = async () =>

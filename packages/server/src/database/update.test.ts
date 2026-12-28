@@ -2208,15 +2208,15 @@ describe('the rollback of 0195', () => {
 })
 
 /**
- * The rollback of 0208 (#1411) stops while a business has a letter paper, in
+ * The rollback of 0209 (#1411) stops while a business has a letter paper, in
  * use or as a draft, and gives the question for the files named by a value
  * its form of before. Also played statement by statement.
  */
-describe('the rollback of 0208', () => {
+describe('the rollback of 0209', () => {
   it('keeps a letter paper, and goes through once there is none', async () => {
     await resetSchema(admin)
 
-    const position = readMigrationIndex().findIndex((entry) => entry.tag === '0208_letter_paper')
+    const position = readMigrationIndex().findIndex((entry) => entry.tag === '0209_letter_paper')
 
     await runMigrations(ownerDatabaseUrl(), releaseFolder(position + 1))
     await admin.query('insert into tenants (id, name) values ($1, $2)', [tenant.id, tenant.name])
@@ -2227,7 +2227,7 @@ describe('the rollback of 0208', () => {
       [tenant.id, 'a'.repeat(64)],
     )
     const statements = statementsOf(
-      readFileSync(join(migrationsFolder, 'down', '0208_letter_paper.sql'), 'utf8'),
+      readFileSync(join(migrationsFolder, 'down', '0209_letter_paper.sql'), 'utf8'),
     )
     const columns = async () =>
       (
@@ -2284,7 +2284,7 @@ const contentVersions: readonly { readonly version: number; readonly tag: string
   { version: 17, tag: '0179_payment_terms_of_customers' },
   { version: 18, tag: '0184_progress_cash_discount' },
   { version: 19, tag: '0185_dunning' },
-  { version: 20, tag: '0208_letter_paper' },
+  { version: 20, tag: '0209_letter_paper' },
 ]
 
 /**
@@ -4614,6 +4614,42 @@ describe('an instance whose cluster lets every role create in public', () => {
     await revertMigration(admin, '0150_definer_triggers_closed')
 
     expect(await open()).toEqual({ creates: false, executes: true })
+  })
+})
+
+/**
+ * When the files from before 0208 were stored last (opengewerk#1388): nobody
+ * wrote it down, so their thirty days begin with the update. Under FORCE, as
+ * an installation migrates.
+ */
+describe('the uploads from before 0208', () => {
+  it('count as stored with the update, so that the first run takes none of them (#1388)', async () => {
+    const at = readMigrationIndex().findIndex((entry) => entry.tag === '0208_unfiled_files')
+    const sha256 = 'ab'.repeat(32)
+
+    expect(at).toBeGreaterThan(0)
+    await resetSchema(admin)
+    await runMigrations(ownerDatabaseUrl(), releaseFolder(at))
+    await admin.query('insert into tenants (id, name) values ($1, $2)', [tenant.id, tenant.name])
+    await admin.query(
+      `insert into files (tenant_id, sha256, size_bytes, media_type, created_at)
+       values ($1, $2, 3, 'image/png', now() - interval '90 days')`,
+      [tenant.id, sha256],
+    )
+    await admin.query(
+      `insert into file_uploads (tenant_id, sha256, user_id, created_at, updated_at)
+       values ($1, $2, 'kurt', now() - interval '90 days', now() - interval '90 days')`,
+      [tenant.id, sha256],
+    )
+
+    await runMigrations(ownerDatabaseUrl(), migrationsFolder)
+
+    const { rows } = await admin.query<{ fresh: boolean; forced: boolean }>(
+      `select u.updated_at > now() - interval '1 hour' as fresh, c.relforcerowsecurity as forced
+         from file_uploads u, pg_class c where c.oid = 'public.file_uploads'::regclass`,
+    )
+
+    expect(rows).toEqual([{ fresh: true, forced: true }])
   })
 })
 
