@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { InRouter } from '../../app/in-router.js'
 import { LetterheadScreen } from './letterhead.js'
+import { aTab } from '../../app/test-tab.js'
 import { aTenantChoice } from '../../session/test-tenants.js'
 
 /**
@@ -556,7 +557,7 @@ describe('the letter paper', () => {
 
   it('previews what is on the screen, and lets nothing go on without it', async () => {
     const person = await show(withPaper(paper('a'), paper('b')))
-    const tab = { location: { href: '' }, close: vi.fn() }
+    const tab = aTab()
 
     vi.stubGlobal('open', () => tab)
     vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:vorschau')
@@ -894,7 +895,7 @@ describe('the letter paper', () => {
 
   it('opens the preview in a tab, and closes it again with the reason when there is none', async () => {
     const person = await show(withPaper(null, paper('a')))
-    const tab = { location: { href: '' }, close: vi.fn() }
+    const tab = aTab()
 
     vi.stubGlobal('open', () => tab)
     vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:vorschau')

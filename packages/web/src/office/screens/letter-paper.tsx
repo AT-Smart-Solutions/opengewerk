@@ -19,8 +19,8 @@ import { useIsMutating, useMutation, useQueryClient } from '@tanstack/react-quer
 import { Check, Eye, Upload } from 'lucide-react'
 import { useRef, useState } from 'react'
 
-import { saveFile } from '../../app/save-file.js'
 import { UncheckedFiles } from '../../app/unchecked-files.js'
+import { openWaitingTab, showInTab } from '../../app/waiting-tab.js'
 import {
   changePaperLayout,
   decidePaper,
@@ -223,28 +223,8 @@ export function LetterPaperSection({
     ...done,
   })
   const preview = useMutation({
-    // The tab is opened by the press itself and filled later: one opened only
-    // after the server answered is one a browser blocks.
-    mutationFn: async ({ tab, layout }: { tab: Window | null; layout: LetterPaperLayout }) => {
-      try {
-        const file = await previewPaper(layout)
-
-        if (tab === null) {
-          saveFile(file, 'Vorschau Briefpapier.pdf')
-          return
-        }
-
-        const address = URL.createObjectURL(file.content)
-
-        tab.location.href = address
-        window.setTimeout(() => {
-          URL.revokeObjectURL(address)
-        }, 60_000)
-      } catch (error) {
-        tab?.close()
-        throw error
-      }
-    },
+    mutationFn: ({ tab, layout }: { tab: Window | null; layout: LetterPaperLayout }) =>
+      showInTab(tab, () => previewPaper(layout), 'Vorschau Briefpapier.pdf'),
     onSuccess: () => {
       setTrouble(null)
     },
@@ -323,7 +303,7 @@ export function LetterPaperSection({
                 icon={Eye}
                 disabled={preview.isPending || busy || wrong}
                 onClick={() => {
-                  preview.mutate({ tab: window.open('', '_blank'), layout: onScreen.layout })
+                  preview.mutate({ tab: openWaitingTab(), layout: onScreen.layout })
                 }}
               >
                 {preview.isPending ? 'Vorschau entsteht' : 'Vorschau öffnen'}
