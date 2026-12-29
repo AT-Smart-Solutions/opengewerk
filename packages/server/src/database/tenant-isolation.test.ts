@@ -163,6 +163,10 @@ describe('the tables', () => {
         'an article writes its row of the search, which the application has no right on (#461)',
       'article_search_of_supplier_articles()':
         "a supplier's number writes its row of the search, which the application has no right on (#461)",
+      'supplier_deletion_begins()':
+        'only the deletion of a supplier itself says that it is under way, the application has no right to (#1443)',
+      'supplier_deletion_ends()':
+        'takes back what supplier_deletion_begins() said, at the end of the same statement (#1443)',
       'calendar_feed_for(hash text)':
         'a calendar asks without a session, and only the token in its address names the tenant (#291)',
       'document_file_takes_its_file()':
@@ -861,6 +865,13 @@ const crossings: readonly {
     write: (own, other) =>
       sql`insert into incoming_invoices (tenant_id, supplier_id, number, number_key, credit_note, issued_on, received_on, discounts, particulars, net_cents, tax_cents, gross_cents, state, journal_entry_id, own_tax_entry_id)
             values (${own.tenant}, ${own.supplier}, 'F-5', 'F-5', false, '2026-09-01', '2026-09-01', '[]'::jsonb, '{}', 100, 0, 100, 'approved', ${own.freeEntry}, ${other.journalEntry})`,
+  },
+  {
+    // And that of a service from the EU.
+    key: 'incoming_invoices_service_tax_in_tenant',
+    write: (own, other) =>
+      sql`insert into incoming_invoices (tenant_id, supplier_id, number, number_key, credit_note, issued_on, received_on, discounts, particulars, net_cents, tax_cents, gross_cents, state, journal_entry_id, service_tax_entry_id)
+            values (${own.tenant}, ${own.supplier}, 'F-6', 'F-6', false, '2026-09-01', '2026-09-01', '[]'::jsonb, '{}', 100, 0, 100, 'approved', ${own.freeEntry}, ${other.journalEntry})`,
   },
   {
     key: 'incoming_invoice_positions_invoice_in_tenant',

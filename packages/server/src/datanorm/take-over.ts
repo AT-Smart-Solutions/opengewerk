@@ -26,7 +26,7 @@ import {
   supplierArticles,
 } from '../database/schema/index.js'
 import { articlesOnDevices } from '../database/device-scope.js'
-import type { ImportPlan } from './plan.js'
+import { type Holdings, type ImportPlan, ImportRefused } from './plan.js'
 
 /**
  * Writes a plan (#297), inside the transaction that names the import in
@@ -86,6 +86,148 @@ export function rowsOf(plan: ImportPlan): number {
     plan.listPrices.length +
     plan.purchasePrices.length +
     plan.sellingPrices.length
+  )
+}
+
+/**
+ * Holds the links a plan writes to until the takeover commits, and refuses it
+ * where one of them no longer has the number the files name (#1372). The plan
+ * knows them by that number and writes by their ids: a price for a number
+ * would otherwise go to a link that somebody gave another one after it was
+ * read, and take the place of the price of that day. The same where it became
+ * the main one or no longer is, which decides whether a selling price follows.
+ *
+ * The articles of the business that get this supplier as a new one are held
+ * as well, and first, as a route that deletes an article does: one deleted
+ * meanwhile would be left with a link that nothing removes any more. They
+ * were found by their EAN, so one that lost it is not the article any more.
+ */
+export async function holdLinks(
+  tx: TenantTransaction,
+  plan: ImportPlan,
+  holdings: Holdings,
+): Promise<void> {
+  const made = new Set(plan.articles.map((article) => article.id))
+  const joined = plan.links.filter((link) => !made.has(link.articleId))
+
+  if (joined.length > 0) {
+    const there = await tx.execute(sql`
+      select id, ean from articles
+       where id = any(${sql.param(joined.map((link) => link.articleId))}::uuid[])
+         and deleted_at is null
+       order by id
+         for share`)
+    const left = new Map(there.rows.map((row) => [row['id'], row['ean']]))
+    const gone = joined.find(
+      (link) =>
+        !left.has(link.articleId) ||
+        left.get(link.articleId) !== holdings.articles.get(link.articleId)?.ean,
+    )
+
+    if (gone) {
+      throw changedMeanwhile(gone.supplierNumber)
+    }
+  }
+
+  const links = new Set([
+    ...plan.removedLinks,
+    ...[...plan.discountGroups, ...plan.metals].map((row) => row.linkId),
+    ...[...plan.listPrices, ...plan.purchasePrices].map((price) => price.ownerId),
+  ])
+  const articlesPriced = new Set(plan.sellingPrices.map((price) => price.ownerId))
+  const touched = [...holdings.links.values()].filter(
+    (link) => links.has(link.id) || articlesPriced.has(link.articleId),
+  )
+
+  if (touched.length === 0) {
+    return
+  }
+
+  // Where a link goes, the trigger of 0099 may make another of its article the
+  // main one, so those are held as well: in one statement and in the order of
+  // `holdLinksOf`, or a route that holds them would wait for this and this for it.
+  const removed = new Set(plan.removedLinks)
+  const losing = touched.filter((link) => removed.has(link.id)).map((link) => link.articleId)
+
+  // Compared here and not in the statement: it waits for a change under way
+  // and then returns the row as changed, which a condition on the number would
+  // have passed over before it waited. The ids go as one parameter: a
+  // catalogue changes more links than a statement takes parameters.
+  const held = await tx.execute(sql`
+    select id, supplier_number, main from supplier_articles
+     where id = any(${sql.param(touched.map((link) => link.id))}::uuid[])
+        or article_id = any(${sql.param(losing)}::uuid[])
+     order by id
+       for share`)
+  const now = new Map(held.rows.map((row) => [row['id'], row]))
+  const changed = touched.find((link) => {
+    const row = now.get(link.id)
+
+    return row?.['supplier_number'] !== link.supplierNumber || row['main'] !== link.main
+  })
+
+  if (changed) {
+    throw changedMeanwhile(changed.supplierNumber)
+  }
+}
+
+/**
+ * Refuses the takeover where the main supplier of an article is not what the
+ * plan took it for: gone with a supplier or a link deleted meanwhile, which
+ * neither side saw of the other (#1446). The selling price follows the main
+ * one, so that the plan would have made another. Asked as the last thing, once
+ * the log has the entry of the import and nobody else can change it before the
+ * takeover commits.
+ */
+export async function requireMainSuppliers(
+  tx: TenantTransaction,
+  plan: ImportPlan,
+  holdings: Holdings,
+): Promise<void> {
+  const made = new Set(plan.articles.map((article) => article.id))
+  const joined = new Map(
+    plan.links
+      .filter((link) => !made.has(link.articleId))
+      .map((link) => [link.id, holdings.articles.get(link.articleId)?.supplied !== true]),
+  )
+  const removed = new Set(plan.removedLinks)
+  const touched = [
+    ...plan.links.filter((link) => joined.has(link.id)),
+    // One that had no main supplier before is not what changed meanwhile.
+    ...[...holdings.links.values()].filter(
+      (link) => removed.has(link.id) && holdings.articles.get(link.articleId)?.supplied === true,
+    ),
+  ].map((link) => link.articleId)
+
+  if (touched.length === 0) {
+    return
+  }
+
+  const { rows } = await tx.execute(sql`
+    select l.id, l.main, a.number,
+           bool_or(l.main) over (partition by l.article_id) as supplied
+      from supplier_articles l
+      join articles a on a.id = l.article_id
+     where l.article_id = any(${sql.param(touched)}::uuid[])`)
+  const other = rows.find(
+    (row) =>
+      row['supplied'] !== true ||
+      (joined.has(row['id'] as string) && row['main'] !== joined.get(row['id'] as string)),
+  )
+
+  if (other) {
+    throw new ImportRefused(
+      `Während der Übernahme hat sich der Hauptlieferant des Artikels ${String(other['number'])} ` +
+        'geändert. Übernommen wurde nichts; wird der Import neu eingelesen, gilt der neue Stand.',
+    )
+  }
+}
+
+function changedMeanwhile(supplierNumber: string): ImportRefused {
+  return new ImportRefused(
+    `Während der Übernahme hat jemand den Artikel mit der Nummer ${supplierNumber} bei ` +
+      'diesem Lieferanten geändert oder entfernt. Übernommen wurde nichts; wird der Import neu ' +
+      'eingelesen, gilt der neue Stand.',
   )
 }
 

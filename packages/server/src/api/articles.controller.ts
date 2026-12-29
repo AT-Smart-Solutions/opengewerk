@@ -59,6 +59,7 @@ import {
   supplierMarkups,
   suppliers,
 } from '../database/schema/index.js'
+import { holdLinksOf } from '../database/supplier-links.js'
 import { articlePricesOn } from '../documents/article-prices.js'
 import { articleMetalsOn } from '../pricing/metal-surcharges.js'
 import { followPurchasePrices } from '../pricing/selling-prices.js'
@@ -592,7 +593,9 @@ export class ArticlesController {
   @RequiresPermission('article.write')
   async remove(@CurrentIdentity() identity: RequestIdentity, @Param('id') id: string) {
     return this.database.forTenant(identity, async (tx) => {
-      const article = await articleOf(tx, id)
+      // The article first, as the routes that hold it and then a link do.
+      const article = await articleOf(tx, id, 'no key update')
+      await holdLinksOf(tx, sql`${article.id}`)
       const [removed] = await tx
         .update(articles)
         .set({ deletedAt: new Date() })
@@ -707,7 +710,9 @@ export class ArticlesController {
 
     try {
       return await this.database.forTenant(identity, async (tx) => {
-        const article = await articleOf(tx, id, 'share')
+        // One supplier after the other: of two at once, both would be the first
+        // and so the main one (#1446).
+        const article = await articleOf(tx, id, 'no key update')
 
         if (first) {
           perOneForLumpSum(article.unit, first.priceBase)
@@ -729,7 +734,22 @@ export class ArticlesController {
           })
           .returning()
 
-        if (created && first) {
+        if (!created) {
+          throw new Error('The link was not written.')
+        }
+
+        // Asked again now that the log has taken the link, which it does for
+        // one change after the other: a supplier deleted between the question
+        // above and here has taken its articles along already, and this one
+        // would stay behind (#1443). One deleted from here on takes it along.
+        await requireReferences(
+          tx,
+          supplierArticles,
+          { articleId: article.id, supplierId: values['supplierId'] },
+          true,
+        )
+
+        if (first) {
           await tx
             .insert(purchasePrices)
             .values({ ...first, supplierArticleId: created.id, tenantId: identity.tenantId })
@@ -738,7 +758,14 @@ export class ArticlesController {
         // The first supplier of an article is its main one.
         await followPurchasePrices(tx, identity.tenantId, [article.id], todayInGermany())
 
-        return created
+        // Read anew: it may have become the main one after it was written, where
+        // the one there was went at the same moment (#1446).
+        const [standing] = await tx
+          .select()
+          .from(supplierArticles)
+          .where(eq(supplierArticles.id, created.id))
+
+        return standing
       })
     } catch (error) {
       throw isUniqueViolation(error, 'supplier_articles_once')
@@ -788,7 +815,7 @@ export class ArticlesController {
     @Param('linkId') linkId: string,
   ) {
     return this.database.forTenant(identity, async (tx) => {
-      const link = await linkOf(tx, id, linkId)
+      const link = await linkOf(tx, id, linkId, null, 'every')
       const [removed] = await tx
         .delete(supplierArticles)
         .where(eq(supplierArticles.id, link.id))
@@ -1033,7 +1060,7 @@ export class ArticlesController {
     @Param('linkId') linkId: string,
   ) {
     return this.database.forTenant(identity, async (tx) => {
-      const link = await linkOf(tx, id, linkId, 'share')
+      const link = await linkOf(tx, id, linkId, 'share', 'every')
 
       if (!link.main) {
         // The old one first: one main supplier per article (`supplier_articles_one_main`).
@@ -1262,12 +1289,13 @@ async function fixedByHand(
  * business. Held with FOR SHARE where a row is about to hang on it, so that it
  * is not deleted or made a lump sum between the look and the write, and with
  * FOR UPDATE where its unit changes, so that no price for several units comes
- * in between the look at its prices and the change (#456).
+ * in between the look at its prices and the change (#456). FOR NO KEY UPDATE
+ * where it is deleted: an import that writes a price of it goes on beside that.
  */
 async function articleOf(
   tx: TenantTransaction,
   id: string,
-  hold: 'share' | 'update' | null = null,
+  hold: 'share' | 'update' | 'no key update' | null = null,
 ) {
   if (!isUuid(id)) {
     throw new NotFoundException()
@@ -1288,13 +1316,16 @@ async function articleOf(
 
 /**
  * The supplier of an article by the id of the link, both of the path, or a
- * 404, with the article held as `articleOf` holds it.
+ * 404, with the article held as `articleOf` holds it. With `every`, the other
+ * links of the article are held as well (`holdLinksOf`), for a route that
+ * changes which one is the main one.
  */
 async function linkOf(
   tx: TenantTransaction,
   id: string,
   linkId: string,
   hold: 'share' | null = null,
+  held: 'this' | 'every' = 'this',
 ) {
   const article = await articleOf(tx, id, hold)
 
@@ -1302,16 +1333,23 @@ async function linkOf(
     throw new NotFoundException()
   }
 
-  const [link] = await tx
-    .select()
-    .from(supplierArticles)
-    .where(
-      and(
-        eq(supplierArticles.id, linkId as SupplierArticleId),
-        eq(supplierArticles.articleId, article.id),
-      ),
-    )
-    .for('update')
+  const named = and(
+    eq(supplierArticles.id, linkId as SupplierArticleId),
+    eq(supplierArticles.articleId, article.id),
+  )
+
+  if (held === 'every') {
+    // Looked for first: a link that is gone holds up nobody at the others.
+    const found = await tx.select({ id: supplierArticles.id }).from(supplierArticles).where(named)
+
+    if (found.length === 0) {
+      throw new NotFoundException()
+    }
+
+    await holdLinksOf(tx, sql`${article.id}`)
+  }
+
+  const [link] = await tx.select().from(supplierArticles).where(named).for('update')
 
   if (!link) {
     throw new NotFoundException()

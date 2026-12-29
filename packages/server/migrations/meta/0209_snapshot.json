@@ -1,5 +1,5 @@
 {
-  "id": "6e0cb781-9483-426d-bec8-6d918236ad06",
+  "id": "7b790d0b-679e-40d9-bfb4-d47e1c629a06",
   "prevId": "4aefc567-7674-4067-b3d5-e70c47fcefbd",
   "version": "7",
   "dialect": "postgresql",
@@ -8702,27 +8702,6 @@
           "concurrently": false,
           "method": "btree",
           "with": {}
-        },
-        "document_snapshots_paper": {
-          "name": "document_snapshots_paper",
-          "columns": [
-            {
-              "expression": "tenant_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "(\"content\" #>> '{issuer,paper,sha256}')",
-              "asc": true,
-              "isExpression": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
         }
       },
       "foreignKeys": {
@@ -15721,30 +15700,6 @@
           "primaryKey": false,
           "notNull": false
         },
-        "paper_file_id": {
-          "name": "paper_file_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "paper_layout": {
-          "name": "paper_layout",
-          "type": "jsonb",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "paper_draft_file_id": {
-          "name": "paper_draft_file_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "paper_draft_layout": {
-          "name": "paper_draft_layout",
-          "type": "jsonb",
-          "primaryKey": false,
-          "notNull": false
-        },
         "created_at": {
           "name": "created_at",
           "type": "timestamp with time zone",
@@ -15805,36 +15760,6 @@
           ],
           "onDelete": "restrict",
           "onUpdate": "no action"
-        },
-        "letterheads_paper_in_tenant": {
-          "name": "letterheads_paper_in_tenant",
-          "tableFrom": "letterheads",
-          "tableTo": "files",
-          "columnsFrom": [
-            "tenant_id",
-            "paper_file_id"
-          ],
-          "columnsTo": [
-            "tenant_id",
-            "id"
-          ],
-          "onDelete": "restrict",
-          "onUpdate": "no action"
-        },
-        "letterheads_paper_draft_in_tenant": {
-          "name": "letterheads_paper_draft_in_tenant",
-          "tableFrom": "letterheads",
-          "tableTo": "files",
-          "columnsFrom": [
-            "tenant_id",
-            "paper_draft_file_id"
-          ],
-          "columnsTo": [
-            "tenant_id",
-            "id"
-          ],
-          "onDelete": "restrict",
-          "onUpdate": "no action"
         }
       },
       "compositePrimaryKeys": {},
@@ -15851,16 +15776,7 @@
           "withCheck": "\"letterheads\".\"tenant_id\" = nullif(current_setting('app.tenant_id', true), '')::uuid"
         }
       },
-      "checkConstraints": {
-        "letterheads_paper_whole": {
-          "name": "letterheads_paper_whole",
-          "value": "(\"letterheads\".\"paper_file_id\" IS NULL AND \"letterheads\".\"paper_layout\" IS NULL) OR (\"letterheads\".\"paper_file_id\" IS NOT NULL AND coalesce(\n    \"letterheads\".\"paper_layout\" -> 'version' = '1'::jsonb\n    AND \"letterheads\".\"paper_layout\" -> 'pages' IN ('\"all\"'::jsonb, '\"first\"'::jsonb)\n    AND \"letterheads\".\"paper_layout\" -> 'followingPagesTopMm' >= '15'::jsonb\n    AND \"letterheads\".\"paper_layout\" -> 'followingPagesTopMm' <= '80'::jsonb\n    AND \"letterheads\".\"paper_layout\" -> 'senderLine' IN ('true'::jsonb, 'false'::jsonb)\n    AND \"letterheads\".\"paper_layout\" -> 'footerRaiseMm' >= '0'::jsonb\n    AND \"letterheads\".\"paper_layout\" -> 'footerRaiseMm' <= '20'::jsonb, false))"
-        },
-        "letterheads_paper_draft_whole": {
-          "name": "letterheads_paper_draft_whole",
-          "value": "(\"letterheads\".\"paper_draft_file_id\" IS NULL AND \"letterheads\".\"paper_draft_layout\" IS NULL) OR (\"letterheads\".\"paper_draft_file_id\" IS NOT NULL AND coalesce(\n    \"letterheads\".\"paper_draft_layout\" -> 'version' = '1'::jsonb\n    AND \"letterheads\".\"paper_draft_layout\" -> 'pages' IN ('\"all\"'::jsonb, '\"first\"'::jsonb)\n    AND \"letterheads\".\"paper_draft_layout\" -> 'followingPagesTopMm' >= '15'::jsonb\n    AND \"letterheads\".\"paper_draft_layout\" -> 'followingPagesTopMm' <= '80'::jsonb\n    AND \"letterheads\".\"paper_draft_layout\" -> 'senderLine' IN ('true'::jsonb, 'false'::jsonb)\n    AND \"letterheads\".\"paper_draft_layout\" -> 'footerRaiseMm' >= '0'::jsonb\n    AND \"letterheads\".\"paper_draft_layout\" -> 'footerRaiseMm' <= '20'::jsonb, false))"
-        }
-      },
+      "checkConstraints": {},
       "isRLSEnabled": false
     },
     "public.maintenance_contracts": {
@@ -22330,6 +22246,12 @@
           "primaryKey": false,
           "notNull": false
         },
+        "service_tax_entry_id": {
+          "name": "service_tax_entry_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
         "version": {
           "name": "version",
           "type": "integer",
@@ -22536,6 +22458,21 @@
           ],
           "onDelete": "restrict",
           "onUpdate": "no action"
+        },
+        "incoming_invoices_service_tax_in_tenant": {
+          "name": "incoming_invoices_service_tax_in_tenant",
+          "tableFrom": "incoming_invoices",
+          "tableTo": "journal_entries",
+          "columnsFrom": [
+            "tenant_id",
+            "service_tax_entry_id"
+          ],
+          "columnsTo": [
+            "tenant_id",
+            "id"
+          ],
+          "onDelete": "restrict",
+          "onUpdate": "no action"
         }
       },
       "compositePrimaryKeys": {},
@@ -22562,6 +22499,14 @@
           "columns": [
             "tenant_id",
             "own_tax_entry_id"
+          ]
+        },
+        "incoming_invoices_service_tax_booking": {
+          "name": "incoming_invoices_service_tax_booking",
+          "nullsNotDistinct": false,
+          "columns": [
+            "tenant_id",
+            "service_tax_entry_id"
           ]
         }
       },
@@ -22605,6 +22550,10 @@
         "incoming_invoices_own_tax_beside_booking": {
           "name": "incoming_invoices_own_tax_beside_booking",
           "value": "\"incoming_invoices\".\"own_tax_entry_id\" is null or \"incoming_invoices\".\"journal_entry_id\" is not null"
+        },
+        "incoming_invoices_service_tax_beside_booking": {
+          "name": "incoming_invoices_service_tax_beside_booking",
+          "value": "\"incoming_invoices\".\"service_tax_entry_id\" is null or \"incoming_invoices\".\"journal_entry_id\" is not null"
         },
         "incoming_invoices_reason_given": {
           "name": "incoming_invoices_reason_given",
