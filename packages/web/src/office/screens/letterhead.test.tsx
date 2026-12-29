@@ -679,6 +679,23 @@ describe('the letter paper', () => {
     expect(button('Einstellungen übernehmen')).toBeNull()
   })
 
+  it('takes nothing typed into a draft over to the paper in use, also where both look alike', async () => {
+    const person = await show(withPaper(paper('a'), paper('a')))
+
+    await screen.findByLabelText('Fußzeile höher setzen')
+    await person.clear(raise())
+    await person.type(raise(), '3')
+    becomes('POST', `${root}/discard`, withPaper(paper('a'), null))
+    await person.click(screen.getByRole('button', { name: 'Entwurf verwerfen' }))
+    await person.click(await screen.findByRole('button', { name: 'Verwerfen' }))
+
+    await vi.waitFor(() => {
+      expect(button('Entwurf verwerfen')).toBeNull()
+    })
+    expect(onScreen().footerRaiseMm).toBe(laidOut().footerRaiseMm)
+    expect(button('Einstellungen übernehmen')).toBeNull()
+  })
+
   /** Keeps back every answer to a change until it is let through. */
   const holdChanges = () => {
     const server = fetch

@@ -27,10 +27,11 @@ afterEach(() => {
 
 const opened = () => {
   const tab = aTab()
+  const open = vi.fn(() => tab)
 
-  vi.stubGlobal('open', () => tab)
+  vi.stubGlobal('open', open)
 
-  return { tab, waiting: openWaitingTab() }
+  return { tab, open, waiting: openWaitingTab() }
 }
 
 /** What the browser says about showing a PDF itself; undefined in one that does not know. */
@@ -105,9 +106,12 @@ describe('a tab that waits for a PDF', () => {
 
   it('is left alone where somebody closed it meanwhile', async () => {
     const { tab, waiting } = opened()
+    let answer: (file: RequestedFile) => void = () => undefined
+    const shown = showInTab(waiting, () => new Promise((resolve) => (answer = resolve)), 'PDF.pdf')
 
     tab.close()
-    await showInTab(waiting, () => Promise.resolve(file), 'PDF.pdf')
+    answer(file)
+    await shown
     expect(tab.location.href).toBe('')
     expect(URL.createObjectURL).not.toHaveBeenCalled()
   })
@@ -130,12 +134,12 @@ describe('a tab that waits for a PDF', () => {
 
     viewerIs(false)
 
-    const { tab, waiting } = opened()
+    const { open, waiting } = opened()
 
     expect(waiting).toBeNull()
+    expect(open).not.toHaveBeenCalled()
     await showInTab(waiting, () => Promise.resolve(file), 'PDF.pdf')
     expect(saved).toEqual(['Angebot.pdf'])
-    expect(tab.location.href).toBe('')
   })
 
   it.each([true, undefined])(

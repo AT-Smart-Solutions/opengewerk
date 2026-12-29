@@ -124,15 +124,18 @@ function read(typed: Typed) {
   }
 }
 
-/** Which letter paper the settings belong to: another picture or layout begins them anew. */
-function stateOf(paper: LetterPaperView | null): string {
+/**
+ * Which letter paper the settings belong to: another picture or layout begins
+ * them anew, and so does the one in use where its draft looked just like it.
+ */
+function stateOf(paper: LetterPaperView | null, isDraft: boolean): string {
   if (paper === null) {
     return ''
   }
 
   const { pages, followingPagesTopMm, senderLine, footerRaiseMm } = paper.layout
 
-  return [paper.sha256, pages, followingPagesTopMm, senderLine, footerRaiseMm].join(' ')
+  return [isDraft, paper.sha256, pages, followingPagesTopMm, senderLine, footerRaiseMm].join(' ')
 }
 
 /**
@@ -165,7 +168,7 @@ export function LetterPaperSection({
   const picker = useRef<HTMLInputElement>(null)
 
   const shown = draft ?? active
-  const state = stateOf(shown)
+  const state = stateOf(shown, draft !== null)
   // What somebody changed and did not keep yet, and for which letter paper.
   // Once another one is there, by this person or by somebody else, it is gone.
   const [edit, setEdit] = useState<{ readonly of: string; readonly typed: Typed | null }>({

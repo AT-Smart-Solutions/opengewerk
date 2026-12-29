@@ -2266,6 +2266,12 @@ describe('the rollback of 0211', () => {
 
     expect(asked).toHaveLength(1)
     expect(asked[0]?.body).not.toContain('{issuer,paper,sha256}')
+    // The logo is asked for as before, and what 0211 creates is free again.
+    expect(asked[0]?.body).toContain("content #>> '{issuer,logo,sha256}' = p_hash")
+    expect(
+      (await admin.query(`select 1 from pg_indexes where indexname = 'document_snapshots_paper'`))
+        .rowCount,
+    ).toBe(0)
     expect(asked[0]?.config).toEqual(['search_path=pg_catalog, public, pg_temp'])
   })
 })
