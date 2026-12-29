@@ -210,7 +210,8 @@ describe('a picture for a letter paper', () => {
       plain.subarray(0, 2),
       section(0xe1, 'http://ns.adobe.com/xap/1.0/ Standort'),
       plain.subarray(2, frame),
-      section(0xed, 'Photoshop 3.0'),
+      ...Array.from({ length: 12 }, (_, index) => section(0xe2 + index, 'von Max Muster')),
+      section(0xef, 'von Max Muster'),
       // Says how the colours are to be read, and stays.
       section(0xee, 'Adobe12345'),
       section(0xfe, 'Bemerkung'),

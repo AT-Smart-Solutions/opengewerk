@@ -114,8 +114,13 @@ function viewOf(bytes: Uint8Array): DataView {
 
 /* JPEG */
 
-/** Exif and XMP, what Photoshop adds, and comments: where, when and with what a picture was made. */
-const aboutThePicture = [0xe1, 0xed, 0xfe]
+/**
+ * Comments and what applications add, such as Exif, XMP and content credentials:
+ * where, when and with what a picture was made. Of the sections for applications
+ * only JFIF (0xe0) and the one that says how the colours are kept (0xee) stay.
+ */
+const isAboutThePicture = (marker: number) =>
+  marker === 0xfe || (marker >= 0xe1 && marker <= 0xef && marker !== 0xee)
 
 /**
  * Walks a JPEG from its start to its end marker. Only baseline and
@@ -193,7 +198,7 @@ function readJpeg(bytes: Uint8Array): EmbeddablePicture {
       )
     }
 
-    if (aboutThePicture.includes(marker)) {
+    if (isAboutThePicture(marker)) {
       kept.push(bytes.subarray(keptTo, section))
       keptTo = end
     }
