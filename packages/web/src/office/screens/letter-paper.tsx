@@ -408,7 +408,7 @@ export function LetterPaperSection({
           <p className="text-[13px] text-ink-muted">
             PNG oder JPEG in RGB oder Graustufen, A4 im Hochformat mit{' '}
             {`${String(smallestLetterPaper.width)} × ${String(smallestLetterPaper.height)} bis ${String(largestLetterPaper.width)} × ${String(largestLetterPaper.height)}`}{' '}
-            Pixeln, höchstens {largestInMegabytes} MB.
+            Pixeln, höchstens {largestInMegabytes}&nbsp;MB.
           </p>
           <UncheckedFiles asks={mayWrite} />
         </div>

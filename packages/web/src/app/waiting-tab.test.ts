@@ -67,6 +67,14 @@ describe('a tab that waits for a PDF', () => {
     expect(turned).toHaveBeenCalledTimes(1)
   })
 
+  it('is as wide as the phone it is on, so that the words stay readable', () => {
+    const { document: page } = opened().tab
+
+    expect(page.querySelector<HTMLMetaElement>('meta[name="viewport"]')?.content).toBe(
+      'width=device-width, initial-scale=1',
+    )
+  })
+
   it('stands still for somebody who asked for less motion', () => {
     lessMotion = true
     opened()

@@ -28,11 +28,16 @@ export function openWaitingTab(): Window | null {
   const page = tab.document
   const words = page.createElement('p')
   const ring = page.createElement('div')
+  const viewport = page.createElement('meta')
 
   page.title = 'PDF wird erstellt …'
   page.documentElement.lang = 'de'
   // Light or dark as this page is, with the colours the browser has for it.
   page.documentElement.style.colorScheme = getComputedStyle(document.documentElement).colorScheme
+  // Without it a phone lays the page out as wide as a desk and shrinks the words.
+  viewport.name = 'viewport'
+  viewport.content = 'width=device-width, initial-scale=1'
+  page.head.append(viewport)
   words.setAttribute('role', 'status')
   words.textContent = page.title
   ring.setAttribute('aria-hidden', 'true')
