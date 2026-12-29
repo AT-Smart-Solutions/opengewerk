@@ -2208,15 +2208,15 @@ describe('the rollback of 0195', () => {
 })
 
 /**
- * The rollback of 0209 (#1411) stops while a business has a letter paper, in
+ * The rollback of 0211 (#1411) stops while a business has a letter paper, in
  * use or as a draft, and gives the question for the files named by a value
  * its form of before. Also played statement by statement.
  */
-describe('the rollback of 0209', () => {
+describe('the rollback of 0211', () => {
   it('keeps a letter paper, and goes through once there is none', async () => {
     await resetSchema(admin)
 
-    const position = readMigrationIndex().findIndex((entry) => entry.tag === '0209_letter_paper')
+    const position = readMigrationIndex().findIndex((entry) => entry.tag === '0211_letter_paper')
 
     await runMigrations(ownerDatabaseUrl(), releaseFolder(position + 1))
     await admin.query('insert into tenants (id, name) values ($1, $2)', [tenant.id, tenant.name])
@@ -2227,7 +2227,7 @@ describe('the rollback of 0209', () => {
       [tenant.id, 'a'.repeat(64)],
     )
     const statements = statementsOf(
-      readFileSync(join(migrationsFolder, 'down', '0209_letter_paper.sql'), 'utf8'),
+      readFileSync(join(migrationsFolder, 'down', '0211_letter_paper.sql'), 'utf8'),
     )
     const columns = async () =>
       (
@@ -2284,7 +2284,7 @@ const contentVersions: readonly { readonly version: number; readonly tag: string
   { version: 17, tag: '0179_payment_terms_of_customers' },
   { version: 18, tag: '0184_progress_cash_discount' },
   { version: 19, tag: '0185_dunning' },
-  { version: 20, tag: '0209_letter_paper' },
+  { version: 20, tag: '0211_letter_paper' },
 ]
 
 /**

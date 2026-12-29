@@ -114,11 +114,16 @@ function viewOf(bytes: Uint8Array): DataView {
 
 /* JPEG */
 
+/** Exif and XMP, what Photoshop adds, and comments: where, when and with what a picture was made. */
+const aboutThePicture = [0xe1, 0xed, 0xfe]
+
 /**
  * Walks a JPEG from its start to its end marker. Only baseline and
  * progressive with eight bits, in grey or in three colours: that is what
  * every reader of a PDF can draw. What follows the end marker, such as the
- * second picture some cameras append, stays out of the PDF.
+ * second picture some cameras append, stays out of the PDF, and so do the
+ * sections that say something about the picture and draw nothing: every
+ * customer gets the file, and none is to read where it was taken.
  */
 function readJpeg(bytes: Uint8Array): EmbeddablePicture {
   const view = viewOf(bytes)
@@ -128,6 +133,8 @@ function readJpeg(bytes: Uint8Array): EmbeddablePicture {
   let scans = 0
   /** The quantisation table each component of the frame names, by its id. */
   const quantisedBy = new Map<number, number>()
+  const kept: Uint8Array[] = []
+  let keptTo = 0
   const quantisation = new Set<number>()
   const huffman = new Set<number>()
 
@@ -142,6 +149,8 @@ function readJpeg(bytes: Uint8Array): EmbeddablePicture {
   }
 
   for (;;) {
+    const section = at
+
     if (byte(at) !== 0xff) {
       throw new LetterPaperRefused(damaged)
     }
@@ -182,6 +191,11 @@ function readJpeg(bytes: Uint8Array): EmbeddablePicture {
         'Das JPEG trägt einen Drehvermerk, wie ihn Handys und Scanner setzen, und stünde gedreht ' +
           'auf dem Beleg. Bitte das Bild in einem Bildprogramm aufrecht speichern, oder als PNG.',
       )
+    }
+
+    if (aboutThePicture.includes(marker)) {
+      kept.push(bytes.subarray(keptTo, section))
+      keptTo = end
     }
 
     if (marker === 0xdb) {
@@ -272,7 +286,10 @@ function readJpeg(bytes: Uint8Array): EmbeddablePicture {
     bitsPerComponent: 8,
     palette: null,
     filter: 'DCTDecode',
-    data: bytes.subarray(0, at),
+    data:
+      kept.length === 0
+        ? bytes.subarray(0, at)
+        : Buffer.concat([...kept, bytes.subarray(keptTo, at)]),
   }
 }
 
@@ -324,6 +341,12 @@ function endOfScan(bytes: Uint8Array, from: number): number {
     }
 
     const next = bytes[at + 1] ?? 0
+
+    // Any number of fill bytes may stand before a marker, a restart included.
+    if (next === 0xff) {
+      at += 1
+      continue
+    }
 
     if (next !== 0x00 && !(next >= 0xd0 && next <= 0xd7)) {
       return at

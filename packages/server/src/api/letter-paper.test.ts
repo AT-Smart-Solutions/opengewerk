@@ -99,7 +99,11 @@ const scanner: FileScanner = {
     const text = Buffer.from(bytes.subarray(-20)).toString('latin1')
 
     return text.includes('STUMM')
-      ? Promise.reject(new Error('Der Scanner antwortet nicht.'))
+      ? Promise.resolve({
+          state: 'failed',
+          reason: 'Der Scanner antwortet nicht.',
+          reached: false,
+        })
       : Promise.resolve(
           text.includes('VIRUS')
             ? { state: 'infected', signature: 'Probe-Signatur' }
@@ -456,9 +460,7 @@ describe('a letter paper somebody uploads', () => {
 
     expect(messageOf(infected)).toContain('Probe-Signatur')
 
-    await upload(Buffer.concat([pictureA, Buffer.from('STUMM')])).expect((answer) => {
-      expect(answer.status).toBeGreaterThanOrEqual(500)
-    })
+    await upload(Buffer.concat([pictureA, Buffer.from('STUMM')])).expect(503)
 
     full = true
     await upload(pictureA).expect(507)
@@ -710,9 +712,9 @@ describe('the states of a letter paper', () => {
       const wrong: Readonly<Record<keyof LetterPaperLayout, readonly unknown[]>> = {
         version: [2, '1', null],
         pages: ['last', null, 1, true],
-        followingPagesTopMm: [14, 81, '45', null, true],
+        followingPagesTopMm: [14, 81, 45.5, '45', null, true],
         senderLine: ['true', 1, null],
-        footerRaiseMm: [-1, 21, '8', null, true],
+        footerRaiseMm: [-1, 21, 4.5, '8', null, true],
       }
 
       for (const [field, values] of Object.entries(wrong)) {
