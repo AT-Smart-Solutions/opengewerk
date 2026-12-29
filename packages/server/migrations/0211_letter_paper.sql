@@ -29,7 +29,8 @@ ALTER TABLE "letterheads" ADD CONSTRAINT "letterheads_paper_whole" CHECK (("lett
     AND "letterheads"."paper_layout" -> 'followingPagesTopMm' <= '80'::jsonb
     AND "letterheads"."paper_layout" -> 'senderLine' IN ('true'::jsonb, 'false'::jsonb)
     AND "letterheads"."paper_layout" -> 'footerRaiseMm' >= '0'::jsonb
-    AND "letterheads"."paper_layout" -> 'footerRaiseMm' <= '20'::jsonb, false)));--> statement-breakpoint
+    AND "letterheads"."paper_layout" -> 'footerRaiseMm' <= '20'::jsonb
+    AND "letterheads"."paper_layout" @@ '$.followingPagesTopMm == $.followingPagesTopMm.floor() && $.footerRaiseMm == $.footerRaiseMm.floor()', false)));--> statement-breakpoint
 ALTER TABLE "letterheads" ADD CONSTRAINT "letterheads_paper_draft_whole" CHECK (("letterheads"."paper_draft_file_id" IS NULL AND "letterheads"."paper_draft_layout" IS NULL) OR ("letterheads"."paper_draft_file_id" IS NOT NULL AND coalesce(
     "letterheads"."paper_draft_layout" -> 'version' = '1'::jsonb
     AND "letterheads"."paper_draft_layout" -> 'pages' IN ('"all"'::jsonb, '"first"'::jsonb)
@@ -37,7 +38,8 @@ ALTER TABLE "letterheads" ADD CONSTRAINT "letterheads_paper_draft_whole" CHECK (
     AND "letterheads"."paper_draft_layout" -> 'followingPagesTopMm' <= '80'::jsonb
     AND "letterheads"."paper_draft_layout" -> 'senderLine' IN ('true'::jsonb, 'false'::jsonb)
     AND "letterheads"."paper_draft_layout" -> 'footerRaiseMm' >= '0'::jsonb
-    AND "letterheads"."paper_draft_layout" -> 'footerRaiseMm' <= '20'::jsonb, false)));--> statement-breakpoint
+    AND "letterheads"."paper_draft_layout" -> 'footerRaiseMm' <= '20'::jsonb
+    AND "letterheads"."paper_draft_layout" @@ '$.followingPagesTopMm == $.followingPagesTopMm.floor() && $.footerRaiseMm == $.footerRaiseMm.floor()', false)));--> statement-breakpoint
 CREATE OR REPLACE FUNCTION "application_file_named_by_a_value"(p_tenant uuid, p_hash text) RETURNS boolean
 	LANGUAGE sql
 	STABLE

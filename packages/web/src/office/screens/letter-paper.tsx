@@ -155,7 +155,12 @@ export function LetterPaperSection({
 }) {
   const queries = useQueryClient()
   const [trouble, setTrouble] = useState<string | null>(null)
-  const [asking, setAsking] = useState<Question | null>(null)
+  // With the letter paper it was asked about: read anew while the question
+  // stands, another one would be decided on that nobody looked at.
+  const [asking, setAsking] = useState<{
+    readonly what: Question
+    readonly paper: LetterPaperView
+  } | null>(null)
   const picker = useRef<HTMLInputElement>(null)
 
   const shown = draft ?? active
@@ -234,7 +239,7 @@ export function LetterPaperSection({
   })
 
   const busy = useIsMutating({ mutationKey: paperWrite }) > 0
-  const question = asking === null ? null : questionsOn(draft?.layout.pages ?? 'all')[asking]
+  const question = asking === null ? null : questionsOn(asking.paper.layout.pages)[asking.what]
 
   return (
     <Panel title="Eigenes Briefpapier" roomy>
@@ -245,10 +250,8 @@ export function LetterPaperSection({
         tone={question?.tone ?? 'danger'}
         busy={busy}
         onConfirm={() => {
-          const paper = asking === 'remove' ? active : draft
-
-          if (asking !== null && paper !== null) {
-            decide.mutate({ what: asking, paper })
+          if (asking !== null) {
+            decide.mutate(asking)
           }
         }}
         onCancel={() => {
@@ -315,7 +318,7 @@ export function LetterPaperSection({
                     icon={Check}
                     disabled={busy || unkept}
                     onClick={() => {
-                      setAsking('activate')
+                      setAsking({ what: 'activate', paper: draft })
                     }}
                   >
                     Aktivieren
@@ -323,7 +326,7 @@ export function LetterPaperSection({
                   <Button
                     disabled={busy}
                     onClick={() => {
-                      setAsking('discard')
+                      setAsking({ what: 'discard', paper: draft })
                     }}
                   >
                     Entwurf verwerfen
@@ -352,7 +355,7 @@ export function LetterPaperSection({
                 <Button
                   disabled={busy}
                   onClick={() => {
-                    setAsking('remove')
+                    setAsking({ what: 'remove', paper: active })
                   }}
                 >
                   Briefpapier entfernen

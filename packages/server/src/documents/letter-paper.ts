@@ -8,7 +8,11 @@ import {
   PDFRawStream,
   PDFRef,
 } from '@cantoo/pdf-lib'
-import type { DocumentContent, LetterPaperLayout } from '@opengewerk/domain'
+import {
+  type DocumentContent,
+  largestLetterPaperBytes,
+  type LetterPaperLayout,
+} from '@opengewerk/domain'
 
 import { withLegalPages } from './legal-graphics.js'
 import {
@@ -207,6 +211,17 @@ export async function finishedPrint(
  */
 export async function checkLetterPaper(bytes: Uint8Array): Promise<void> {
   const picture = await readLetterPaper(bytes)
+
+  // Laid out anew, a small file can become many times larger, and it goes into
+  // every PDF for good. So what is put there keeps the limit of the upload.
+  if (picture.data.byteLength > largestLetterPaperBytes) {
+    throw new LetterPaperRefused(
+      `Das Bild ist im PDF größer als ${String(largestLetterPaperBytes / 1_000_000)} MB, weil es ` +
+        'Transparenz enthält oder zeilenversetzt (interlaced) gespeichert ist. Bitte ohne beides ' +
+        'speichern, oder als JPEG.',
+    )
+  }
+
   const document = await PDFDocument.create()
 
   document.addPage([595.92, 841.92])

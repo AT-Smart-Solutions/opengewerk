@@ -9,6 +9,7 @@ import { check, foreignKey, jsonb, pgTable, text, uniqueIndex } from 'drizzle-or
  * the shape and the limits of `LetterPaperLayout`. Compared as jsonb: a text
  * or a missing value is then outside the limits rather than an error, and a
  * missing one is caught by the coalesce, because a check lets null through.
+ * The last line takes whole millimetres only, as the screen and the route do.
  */
 function paperWhole(file: AnyColumn, layout: AnyColumn): SQL {
   return sql`(${file} IS NULL AND ${layout} IS NULL) OR (${file} IS NOT NULL AND coalesce(
@@ -18,7 +19,8 @@ function paperWhole(file: AnyColumn, layout: AnyColumn): SQL {
     AND ${layout} -> 'followingPagesTopMm' <= '80'::jsonb
     AND ${layout} -> 'senderLine' IN ('true'::jsonb, 'false'::jsonb)
     AND ${layout} -> 'footerRaiseMm' >= '0'::jsonb
-    AND ${layout} -> 'footerRaiseMm' <= '20'::jsonb, false))`
+    AND ${layout} -> 'footerRaiseMm' <= '20'::jsonb
+    AND ${layout} @@ '$.followingPagesTopMm == $.followingPagesTopMm.floor() && $.footerRaiseMm == $.footerRaiseMm.floor()', false))`
 }
 
 /**

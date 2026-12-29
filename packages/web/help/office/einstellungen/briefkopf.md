@@ -4,7 +4,7 @@ Was auf jedem Beleg oben und unten steht: Name und Anschrift des Betriebs, Logo,
 
 ## Eigenes Briefpapier
 
-Statt Name und Logo können neue Belege auf dem Briefpapier des Betriebs erscheinen, randlos, auf jeder Seite oder nur auf der ersten. Das Briefpapier ist ein Bild einer ganzen A4-Seite, als PNG oder JPEG, im Hochformat und höchstens 2 MB groß. Am besten passen 2480 × 3508 Pixel, das sind 300 dpi. Exportieren Sie das Bild in sRGB: Andere Farbprofile wertet OpenGewerk nicht aus, die Farben sähen dann anders aus, und Bilder in Druckfarben (CMYK) nimmt es nicht an.
+Statt Name und Logo können neue Belege auf dem Briefpapier des Betriebs erscheinen, randlos, auf jeder Seite oder nur auf der ersten. Das Briefpapier ist ein Bild einer ganzen A4-Seite, als PNG oder JPEG, im Hochformat und höchstens 2 MB groß. Am besten passen 2480 × 3508 Pixel, das sind 300 dpi. Exportieren Sie das Bild in sRGB: Andere Farbprofile wertet OpenGewerk nicht aus, die Farben sähen dann anders aus, und Bilder in Druckfarben (CMYK) nimmt es nicht an. Ein PNG mit Transparenz wird für das PDF umgerechnet und darf auch dann nicht größer als 2 MB sein. Angaben, die ein Programm oder eine Kamera in ein JPEG schreibt, etwa den Aufnahmeort, kommen nicht in das PDF.
 
 1. **Briefpapier wählen.** Das Bild ist zuerst ein Entwurf, an den Belegen ändert sich noch nichts.
 2. **Einstellen**, wie der Beleg auf Ihr Briefpapier passt, siehe unten.

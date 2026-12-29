@@ -1,6 +1,6 @@
 import { defaultLetterPaperLayout, type LetterPaperLayout, type RoleKey } from '@opengewerk/domain'
 import { holdAnswer } from '@opengewerk/platform-web/testing'
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { focusManager, QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { userEvent } from '@testing-library/user-event'
 import type { ReactNode } from 'react'
@@ -409,6 +409,32 @@ describe('the letter paper', () => {
       path: `${root}/activate`,
       body: seen('b', { followingPagesTopMm: 60 }),
     })
+  })
+
+  it('decides on the paper the question was asked about, also with another one read since', async () => {
+    const person = await show(withPaper(null, paper('a')))
+
+    await person.click(await screen.findByRole('button', { name: 'Aktivieren' }))
+
+    const dialog = await screen.findByRole('alertdialog')
+
+    // Somebody else uploads another picture, and this page reads it.
+    serverSays('GET', '/settings/letterhead', withPaper(null, paper('b')))
+    act(() => {
+      focusManager.setFocused(false)
+      focusManager.setFocused(true)
+      focusManager.setFocused(undefined)
+    })
+    await vi.waitFor(() => {
+      expect(screen.getByAltText<HTMLImageElement>('Der Entwurf des Briefpapiers').src).toContain(
+        'b'.repeat(64),
+      )
+    })
+    serverSays('POST', `${root}/activate`, { message: 'Es wurde inzwischen geändert.' }, 409)
+    await person.click(within(dialog).getByRole('button', { name: 'Aktivieren' }))
+
+    expect((await screen.findByRole('alert')).textContent).toContain('inzwischen geändert')
+    expect(calls.find((call) => call.method === 'POST')).toMatchObject({ body: seen('a') })
   })
 
   it('drops the draft, and takes the paper in use away, each for the one it shows', async () => {

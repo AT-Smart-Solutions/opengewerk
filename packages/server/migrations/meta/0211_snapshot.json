@@ -1,5 +1,5 @@
 {
-  "id": "d26121ef-10e0-48f7-82ba-e45f272142f6",
+  "id": "4a96f21b-09e3-48b0-bafa-df9b20fa5f7b",
   "prevId": "6b56de08-3fac-4b06-b00d-a99214026afd",
   "version": "7",
   "dialect": "postgresql",
@@ -15854,11 +15854,11 @@
       "checkConstraints": {
         "letterheads_paper_whole": {
           "name": "letterheads_paper_whole",
-          "value": "(\"letterheads\".\"paper_file_id\" IS NULL AND \"letterheads\".\"paper_layout\" IS NULL) OR (\"letterheads\".\"paper_file_id\" IS NOT NULL AND coalesce(\n    \"letterheads\".\"paper_layout\" -> 'version' = '1'::jsonb\n    AND \"letterheads\".\"paper_layout\" -> 'pages' IN ('\"all\"'::jsonb, '\"first\"'::jsonb)\n    AND \"letterheads\".\"paper_layout\" -> 'followingPagesTopMm' >= '15'::jsonb\n    AND \"letterheads\".\"paper_layout\" -> 'followingPagesTopMm' <= '80'::jsonb\n    AND \"letterheads\".\"paper_layout\" -> 'senderLine' IN ('true'::jsonb, 'false'::jsonb)\n    AND \"letterheads\".\"paper_layout\" -> 'footerRaiseMm' >= '0'::jsonb\n    AND \"letterheads\".\"paper_layout\" -> 'footerRaiseMm' <= '20'::jsonb, false))"
+          "value": "(\"letterheads\".\"paper_file_id\" IS NULL AND \"letterheads\".\"paper_layout\" IS NULL) OR (\"letterheads\".\"paper_file_id\" IS NOT NULL AND coalesce(\n    \"letterheads\".\"paper_layout\" -> 'version' = '1'::jsonb\n    AND \"letterheads\".\"paper_layout\" -> 'pages' IN ('\"all\"'::jsonb, '\"first\"'::jsonb)\n    AND \"letterheads\".\"paper_layout\" -> 'followingPagesTopMm' >= '15'::jsonb\n    AND \"letterheads\".\"paper_layout\" -> 'followingPagesTopMm' <= '80'::jsonb\n    AND \"letterheads\".\"paper_layout\" -> 'senderLine' IN ('true'::jsonb, 'false'::jsonb)\n    AND \"letterheads\".\"paper_layout\" -> 'footerRaiseMm' >= '0'::jsonb\n    AND \"letterheads\".\"paper_layout\" -> 'footerRaiseMm' <= '20'::jsonb\n    AND \"letterheads\".\"paper_layout\" @@ '$.followingPagesTopMm == $.followingPagesTopMm.floor() && $.footerRaiseMm == $.footerRaiseMm.floor()', false))"
         },
         "letterheads_paper_draft_whole": {
           "name": "letterheads_paper_draft_whole",
-          "value": "(\"letterheads\".\"paper_draft_file_id\" IS NULL AND \"letterheads\".\"paper_draft_layout\" IS NULL) OR (\"letterheads\".\"paper_draft_file_id\" IS NOT NULL AND coalesce(\n    \"letterheads\".\"paper_draft_layout\" -> 'version' = '1'::jsonb\n    AND \"letterheads\".\"paper_draft_layout\" -> 'pages' IN ('\"all\"'::jsonb, '\"first\"'::jsonb)\n    AND \"letterheads\".\"paper_draft_layout\" -> 'followingPagesTopMm' >= '15'::jsonb\n    AND \"letterheads\".\"paper_draft_layout\" -> 'followingPagesTopMm' <= '80'::jsonb\n    AND \"letterheads\".\"paper_draft_layout\" -> 'senderLine' IN ('true'::jsonb, 'false'::jsonb)\n    AND \"letterheads\".\"paper_draft_layout\" -> 'footerRaiseMm' >= '0'::jsonb\n    AND \"letterheads\".\"paper_draft_layout\" -> 'footerRaiseMm' <= '20'::jsonb, false))"
+          "value": "(\"letterheads\".\"paper_draft_file_id\" IS NULL AND \"letterheads\".\"paper_draft_layout\" IS NULL) OR (\"letterheads\".\"paper_draft_file_id\" IS NOT NULL AND coalesce(\n    \"letterheads\".\"paper_draft_layout\" -> 'version' = '1'::jsonb\n    AND \"letterheads\".\"paper_draft_layout\" -> 'pages' IN ('\"all\"'::jsonb, '\"first\"'::jsonb)\n    AND \"letterheads\".\"paper_draft_layout\" -> 'followingPagesTopMm' >= '15'::jsonb\n    AND \"letterheads\".\"paper_draft_layout\" -> 'followingPagesTopMm' <= '80'::jsonb\n    AND \"letterheads\".\"paper_draft_layout\" -> 'senderLine' IN ('true'::jsonb, 'false'::jsonb)\n    AND \"letterheads\".\"paper_draft_layout\" -> 'footerRaiseMm' >= '0'::jsonb\n    AND \"letterheads\".\"paper_draft_layout\" -> 'footerRaiseMm' <= '20'::jsonb\n    AND \"letterheads\".\"paper_draft_layout\" @@ '$.followingPagesTopMm == $.followingPagesTopMm.floor() && $.footerRaiseMm == $.footerRaiseMm.floor()', false))"
         }
       },
       "isRLSEnabled": false

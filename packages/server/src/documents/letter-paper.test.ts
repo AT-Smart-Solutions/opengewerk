@@ -173,7 +173,6 @@ describe('a picture for a letter paper', () => {
     ['baseline', {}],
     ['progressive', { frame: 0xc2 }],
     ['in grey', { components: 1 }],
-    ['that says it stands upright', { orientation: 1 }],
   ] as const)('is taken as a JPEG %s, byte for byte', async (_, kind) => {
     const picture = jpegPicture(kind)
 
@@ -183,6 +182,80 @@ describe('a picture for a letter paper', () => {
     const { data } = await readLetterPaper(Buffer.concat([picture, Buffer.from('Anhang')]))
 
     expect(Buffer.compare(data, picture)).toBe(0)
+  })
+
+  it('is taken as a JPEG with fill bytes before a restart in its data, and before its end', async () => {
+    const picture = jpegPicture()
+    const [before, after] = [picture.subarray(0, -20), picture.subarray(-20)]
+
+    for (const marker of [[0xd0], [0xff, 0xd3], [0xff, 0xff, 0xd7]]) {
+      const filled = Buffer.concat([before, Buffer.from([0xff, ...marker]), after])
+
+      expect(await refusal(filled)).toBe('angenommen')
+      expect(Buffer.compare((await readLetterPaper(filled)).data, filled)).toBe(0)
+    }
+
+    const late = Buffer.concat([picture.subarray(0, -2), Buffer.from([0xff, 0xff, 0xff, 0xd9])])
+
+    expect(await refusal(late)).toBe('angenommen')
+  })
+
+  it('leaves out of a JPEG what says where, when and with what it was made', async () => {
+    const plain = jpegPicture()
+    const section = (marker: number, text: string) =>
+      Buffer.concat([Buffer.from([0xff, marker, 0, text.length + 2]), Buffer.from(text)])
+    const frame = plain.indexOf(Buffer.from([0xff, 0xc0]))
+    const said = Buffer.concat([
+      plain.subarray(0, 2),
+      section(0xe1, 'http://ns.adobe.com/xap/1.0/ Standort'),
+      plain.subarray(2, frame),
+      section(0xed, 'Photoshop 3.0'),
+      // Says how the colours are to be read, and stays.
+      section(0xee, 'Adobe12345'),
+      section(0xfe, 'Bemerkung'),
+      plain.subarray(frame),
+    ])
+
+    for (const [picture, expected] of [
+      [jpegPicture({ orientation: 1 }), plain],
+      [
+        said,
+        Buffer.concat([
+          plain.subarray(0, frame),
+          section(0xee, 'Adobe12345'),
+          plain.subarray(frame),
+        ]),
+      ],
+    ] as const) {
+      await checkLetterPaper(picture)
+      expect(Buffer.compare((await readLetterPaper(picture)).data, expected)).toBe(0)
+    }
+  })
+
+  it('may not grow over two megabytes in the PDF, however small its file is', async () => {
+    // One row of noise again and again: packed it is small. With the filter
+    // that adds the row above, every row that comes out is another one.
+    const rowBytes = small.width * 4
+    const noise = Buffer.concat(
+      Array.from({ length: Math.ceil(rowBytes / 32) }, (_, index) =>
+        createHash('sha256').update(String(index)).digest(),
+      ),
+    ).subarray(0, rowBytes)
+    const repeated = (filter: number) =>
+      pngPicture({
+        ...small,
+        colour: 6,
+        rows: () =>
+          Buffer.concat(
+            Array.from({ length: small.height }, () =>
+              Buffer.concat([Buffer.from([filter]), noise]),
+            ),
+          ),
+      })
+
+    expect(repeated(3).byteLength).toBeLessThan(200_000)
+    expect(await refusal(repeated(3))).toContain('im PDF größer als 2 MB')
+    expect(await refusal(repeated(0))).toBe('angenommen')
   })
 
   it('has the size of A4 upright, between 150 and 300 dots per inch', async () => {
