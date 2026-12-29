@@ -221,6 +221,11 @@ function annexesOf(content: DocumentContent): ReadonlyMap<string, Annex> {
   return annexes
 }
 
+/** Whether a document has such labels, and with them the place `withoutPaperMark` names. */
+export function hasAnnexes(content: DocumentContent): boolean {
+  return annexesOf(content).size > 0
+}
+
 /** Under a position whose good has a guarantee: how long, and which annex has its label. */
 function durabilityReference(line: LineContent, annexes: ReadonlyMap<string, Annex>): string {
   const annex = line.durability === null ? undefined : annexes.get(goodOf(line.durability))

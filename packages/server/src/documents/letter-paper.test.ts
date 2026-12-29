@@ -18,6 +18,7 @@ import {
   type InstructionContent,
   type IssuerContent,
   type LetterPaperLayout,
+  type LineContent,
 } from '@opengewerk/domain'
 import { type PrintJob, readRendererConfiguration, rendererFor } from '@opengewerk/platform-server'
 import { describe, expect, it } from 'vitest'
@@ -247,15 +248,95 @@ describe('a picture for a letter paper', () => {
     }
   })
 
+  it('is refused as a JPEG that names a table it does not have', async () => {
+    const [baseline, progressive] = [jpegPicture(small), jpegPicture({ ...small, frame: 0xc2 })]
+    /** Changes the bytes behind the head of a section, whose marker stands in it only once. */
+    const changed = (picture: Buffer, marker: number, at: number, value: number) => {
+      const copy = Buffer.from(picture)
+
+      copy[copy.indexOf(Buffer.from([0xff, marker])) + 4 + at] = value
+
+      return copy
+    }
+
+    for (const broken of [
+      // The frame: the quantisation table of the first component, and of the last.
+      changed(baseline, 0xc0, 8, 3),
+      changed(progressive, 0xc2, 14, 1),
+      // The scan: the Huffman table of the means, and the one of the rest.
+      changed(baseline, 0xda, 2, 0x10),
+      changed(baseline, 0xda, 6, 0x01),
+      changed(progressive, 0xda, 2, 0x10),
+      // A component that is not in the frame.
+      changed(baseline, 0xda, 1, 9),
+    ]) {
+      expect(await refusal(broken)).toContain('beschädigt')
+    }
+
+    // The means alone need no table for the rest, whatever the scan says.
+    expect(await refusal(changed(progressive, 0xda, 2, 0x03))).toBe('angenommen')
+  })
+
+  it('is taken as a JPEG whose tables come between its scans', async () => {
+    const section = (marker: number, body: readonly number[]) =>
+      Buffer.from([0xff, marker, 0, body.length + 2, ...body])
+    const quantisation = (table: number) => section(0xdb, [table, ...Array<number>(64).fill(4)])
+    const huffman = (table: number) => section(0xc4, [table, 1, ...Array<number>(15).fill(0), 0])
+    const frame = (marker: number) =>
+      section(marker, [
+        ...[8, small.height >> 8, small.height & 255, small.width >> 8, small.width & 255, 3],
+        ...[1, 0x11, 0, 2, 0x11, 1, 3, 0x11, 1],
+      ])
+    const scan = (body: readonly number[]) =>
+      Buffer.concat([section(0xda, body), Buffer.from([0x55, 0x55])])
+    const jpeg = (...parts: readonly Buffer[]) =>
+      Buffer.concat([Buffer.from([0xff, 0xd8]), ...parts, Buffer.from([0xff, 0xd9])])
+
+    // One scan for each component, each with its own tables right before it.
+    const baseline = [
+      frame(0xc0),
+      ...[quantisation(0), huffman(0x00), huffman(0x10), scan([1, 1, 0x00, 0, 63, 0])],
+      ...[quantisation(1), huffman(0x01), huffman(0x11), scan([1, 2, 0x11, 0, 63, 0])],
+      scan([1, 3, 0x11, 0, 63, 0]),
+    ]
+    // The means, the rest of one component, and one bit more of both. What
+    // corrects the means reads plain bits, so its table is not there.
+    const progressive = [
+      ...[quantisation(0), quantisation(1), frame(0xc2)],
+      ...[huffman(0x00), scan([3, 1, 0x00, 2, 0x00, 3, 0x00, 0, 0, 0x01])],
+      ...[huffman(0x12), scan([1, 1, 0x02, 1, 63, 0x01])],
+      ...[scan([3, 1, 0x30, 2, 0x30, 3, 0x30, 0, 0, 0x10]), scan([1, 1, 0x32, 1, 63, 0x10])],
+    ]
+
+    expect(await refusal(jpeg(...baseline))).toBe('angenommen')
+    expect(await refusal(jpeg(...progressive))).toBe('angenommen')
+    // A table that comes only after the scan that needs it is too late.
+    expect(
+      await refusal(jpeg(...baseline.slice(0, 5), ...baseline.slice(6), quantisation(1))),
+    ).toContain('beschädigt')
+    expect(
+      await refusal(
+        jpeg(...progressive.filter((part) => !part.equals(huffman(0x12))), huffman(0x12)),
+      ),
+    ).toContain('beschädigt')
+  })
+
   it('is refused when its data is not what its head says', async () => {
     const png = pngPicture(small)
     const flipped = Buffer.from(png)
 
-    // One bit in the middle of the data: the checksum of the chunk is off.
+    // One bit in the middle of the data.
     flipped[Math.floor(png.byteLength / 2)] = (flipped[Math.floor(png.byteLength / 2)] ?? 0) ^ 1
+
+    // One bit in the checksum of the data, which stands before the last chunk
+    // of twelve bytes: nothing else is wrong, so only the checksum tells.
+    const unsummed = Buffer.from(png)
+
+    unsummed[png.byteLength - 13] = (unsummed[png.byteLength - 13] ?? 0) ^ 1
 
     for (const broken of [
       flipped,
+      unsummed,
       // Sound chunks around data that ends early, is too short or too long.
       pngPicture({ ...small, data: (data) => data.subarray(0, data.byteLength / 2) }),
       pngPicture({ ...small, rows: (rows) => rows.subarray(0, -1) }),
@@ -406,6 +487,25 @@ describe('a letter paper under a print', () => {
     expect(await under('all', 3)).toEqual([true, true, true])
     expect(await under('first', 3)).toEqual([true, false, false])
     expect(await under('first', 1)).toEqual([true])
+  })
+
+  it('looks for a label of a guarantee only where the template prints one', async () => {
+    const paper = { picture: jpegPicture(), layout: defaultLetterPaperLayout }
+    const durability = { halfYears: 7, producer: 'Muster Geräte', model: 'MG 1' }
+    const quoteWith = (over: Partial<LineContent>) =>
+      content(
+        { kind: 'quote', number: 'AN-2026-0003' },
+        { lines: [item('Wärmepumpentrockner', 1000, 89_000, { durability, ...over })] },
+      )
+    // A title that was a position once keeps the article, and its guarantee.
+    const title = quoteWith({ kind: 'title' })
+    const pdf = await PDFDocument.load(await finishedPrint(await printed(2), paper, title))
+
+    expect(picturesOf(pdf)).not.toContain(null)
+    // For a position there is one, and a print without it does not go out.
+    await expect(
+      finishedPrint(await printed(2), paper, quoteWith({ kind: 'item' })),
+    ).rejects.toThrow('fehlt die Stelle')
   })
 
   it('leaves a print without one untouched', async () => {

@@ -63,6 +63,7 @@ import { issuerOf } from '../documents/content.js'
 import { checkLetterPaper } from '../documents/letter-paper.js'
 import { LetterPaperRefused, pictureMediaType } from '../documents/letter-paper-image.js'
 import { sampleDocument } from '../documents/sample-document.js'
+import { treatmentOn } from '../documents/treatment.js'
 import { todayInGermany } from '../today.js'
 import { RequiresPermission } from './authorization.js'
 import { DocumentFiles } from './document-files.js'
@@ -166,12 +167,30 @@ function seenFrom(body: unknown): SeenPaper {
 }
 
 /** Refuses what was meant for another letter paper than the one that is there now. */
-function requireSeen(paper: KeptPaper, seen: SeenPaper): void {
+function requireSeen(paper: KeptPaper, seen: SeenPaper, refusal = changedMeanwhile): void {
   if (paper.sha256 !== seen.sha256 || !sameLetterPaperLayout(paper.layout, seen.layout)) {
-    throw new ConflictException(
-      'Das Briefpapier wurde inzwischen geändert. Geändert ist jetzt nichts. Bitte die Seite neu ' +
-        'laden, die Vorschau ansehen und dann noch einmal entscheiden.',
-    )
+    throw new ConflictException(refusal)
+  }
+}
+
+// The screen reads the new state by itself, which may fail: both sentences
+// have to be right either way.
+const changedMeanwhile =
+  'Das Briefpapier wurde inzwischen geändert, deshalb ist jetzt nichts passiert. Bitte den neuen ' +
+  'Stand und seine Vorschau ansehen und dann noch einmal entscheiden. Ist er hier nicht zu sehen, ' +
+  'die Seite neu laden.'
+
+const changedBeforePreview =
+  'Das Briefpapier wurde inzwischen geändert. Bitte den neuen Stand ansehen und die Vorschau dann ' +
+  'noch einmal öffnen. Ist er hier nicht zu sehen, die Seite neu laden.'
+
+/** A value that comes as JSON in the address, or undefined where it cannot be read. */
+function fromAddress(asked: unknown): unknown {
+  try {
+    // Given twice, it is a list and no text.
+    return typeof asked === 'string' ? JSON.parse(asked) : undefined
+  } catch {
+    return undefined
   }
 }
 
@@ -185,14 +204,7 @@ function previewedLayout(asked: unknown): LetterPaperLayout | null {
     return null
   }
 
-  let layout: unknown
-
-  try {
-    // Given twice, it is a list and no text.
-    layout = typeof asked === 'string' ? JSON.parse(asked) : undefined
-  } catch {
-    layout = undefined
-  }
+  const layout = fromAddress(asked)
 
   if (layout === undefined) {
     throw new BadRequestException('Die Einstellungen für die Vorschau sind nicht lesbar.')
@@ -576,18 +588,21 @@ export class LetterheadController {
    * A made up document on the draft, or on the paper in use when there is no
    * draft, printed the way a real one is. With `layout` it is laid out as
    * asked instead of as kept, which is how the settings show a change before
-   * it is made. Nothing of it is kept. One at a time for a business: each
-   * takes the renderer everybody waits for. It stands before the route of the
-   * picture, whose address would take its own.
+   * it is made. `seen` is the letter paper it is asked for, as for a change.
+   * Nothing of it is kept. One at a time for a business: each takes the
+   * renderer everybody waits for. It stands before the route of the picture,
+   * whose address would take its own.
    */
   @Get('paper/preview')
   @RequiresPermission('settings.write')
   @Header('Cache-Control', 'no-store')
   async previewPaper(
     @CurrentIdentity() identity: RequestIdentity,
+    @Query('seen') shownThere: unknown,
     @Query('layout') asked: unknown,
   ): Promise<StreamableFile> {
     // Before the place for a preview is taken, which a refusal must not keep.
+    const seen = seenFrom({ seen: fromAddress(shownThere) })
     const layout = previewedLayout(asked)
 
     if (this.previewing.has(identity.tenantId)) {
@@ -599,7 +614,8 @@ export class LetterheadController {
     this.previewing.add(identity.tenantId)
 
     try {
-      const issuer = await this.database.forTenant(identity, async (tx) => {
+      const today = todayInGermany()
+      const sample = await this.database.forTenant(identity, async (tx) => {
         const { active, draft } = await this.papers(tx, identity.tenantId)
         const shown = draft ?? active
 
@@ -607,14 +623,20 @@ export class LetterheadController {
           throw new ConflictException(noPaper)
         }
 
+        requireSeen(shown, seen, changedBeforePreview)
+
         const { fileId, sha256, mediaType } = shown
 
-        return {
-          ...(await issuerOf(tx, identity.tenantId)),
-          paper: { fileId, sha256, mediaType, layout: layout ?? shown.layout },
-        }
+        return sampleDocument(
+          {
+            ...(await issuerOf(tx, identity.tenantId)),
+            paper: { fileId, sha256, mediaType, layout: layout ?? shown.layout },
+          },
+          today,
+          await treatmentOn(tx, false, today),
+        )
       })
-      const pdf = await this.prints.print(sampleDocument(issuer, todayInGermany()), identity)
+      const pdf = await this.prints.print(sample, identity)
 
       return new StreamableFile(Buffer.from(pdf), {
         type: 'application/pdf',

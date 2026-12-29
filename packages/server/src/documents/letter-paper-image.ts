@@ -124,7 +124,10 @@ function readJpeg(bytes: Uint8Array): EmbeddablePicture {
   const view = viewOf(bytes)
   let at = 2
   let frame: { width: number; height: number; components: 1 | 3 } | null = null
+  let progressive = false
   let scans = 0
+  /** The quantisation table each component of the frame names, by its id. */
+  const quantisedBy = new Map<number, number>()
   const quantisation = new Set<number>()
   const huffman = new Set<number>()
 
@@ -220,6 +223,7 @@ function readJpeg(bytes: Uint8Array): EmbeddablePicture {
 
       checkDimensions(width, height)
       frame = { width, height, components }
+      progressive = marker === 0xc2
 
       for (let index = 0; index < components; index += 1) {
         const sampling = body[7 + 3 * index] ?? 0
@@ -228,6 +232,8 @@ function readJpeg(bytes: Uint8Array): EmbeddablePicture {
         if (across < 1 || across > 4 || down < 1 || down > 4) {
           throw new LetterPaperRefused(damaged)
         }
+
+        quantisedBy.set(body[6 + 3 * index] ?? 0, body[8 + 3 * index] ?? 0)
       }
     }
 
@@ -238,11 +244,10 @@ function readJpeg(bytes: Uint8Array): EmbeddablePicture {
 
       if (
         frame === null ||
-        quantisation.size === 0 ||
-        huffman.size === 0 ||
         inScan < 1 ||
         inScan > frame.components ||
-        body.byteLength !== 4 + 2 * inScan
+        body.byteLength !== 4 + 2 * inScan ||
+        !hasTables(body, progressive, quantisedBy, quantisation, huffman)
       ) {
         throw new LetterPaperRefused(damaged)
       }
@@ -269,6 +274,42 @@ function readJpeg(bytes: Uint8Array): EmbeddablePicture {
     filter: 'DCTDecode',
     data: bytes.subarray(0, at),
   }
+}
+
+/**
+ * Whether every table a scan reads its components with is there by now. They
+ * may come between the scans, so each scan is asked for its own. One of a
+ * progressive picture has either the means, whose corrections are plain bits
+ * without a table, or the rest.
+ */
+function hasTables(
+  scan: Uint8Array,
+  progressive: boolean,
+  quantisedBy: ReadonlyMap<number, number>,
+  quantisation: ReadonlySet<number>,
+  huffman: ReadonlySet<number>,
+): boolean {
+  const inScan = scan[0] ?? 0
+  const means = scan[1 + 2 * inScan] === 0
+  const correction = (scan[3 + 2 * inScan] ?? 0) >> 4 !== 0
+  const needsMeans = !progressive || (means && !correction)
+  const needsRest = !progressive || !means
+
+  for (let index = 0; index < inScan; index += 1) {
+    const quantised = quantisedBy.get(scan[1 + 2 * index] ?? 0)
+    const coded = scan[2 + 2 * index] ?? 0
+
+    if (
+      quantised === undefined ||
+      !quantisation.has(quantised) ||
+      (needsMeans && !huffman.has(coded >> 4)) ||
+      (needsRest && !huffman.has(0x10 | (coded & 15)))
+    ) {
+      return false
+    }
+  }
+
+  return true
 }
 
 /** Where the compressed data of a scan ends: at the first marker that is no restart. */

@@ -172,7 +172,7 @@ function setTop(top: unknown, body: object, who = owner()) {
 }
 
 /** With `query` as it stands behind the question mark of the address. */
-function preview(who = owner(), query = '') {
+function previewWith(query: string, who = owner()) {
   return http()
     .get(`${root}/preview${query}`)
     .set('x-test-identity', who)
@@ -180,8 +180,14 @@ function preview(who = owner(), query = '') {
     .parse(binary)
 }
 
-const previewOf = (layout: unknown) =>
-  preview(owner(), `?layout=${encodeURIComponent(JSON.stringify(layout))}`)
+const inAddress = (value: unknown) => encodeURIComponent(JSON.stringify(value))
+
+/** A preview of the letter paper somebody has seen, as it is kept or laid out like `layout`. */
+const preview = ({ seen }: { readonly seen: Paper }, layout?: unknown, who = owner()) =>
+  previewWith(
+    `?seen=${inAddress(seen)}${layout === undefined ? '' : `&layout=${inAddress(layout)}`}`,
+    who,
+  )
 
 /** Puts a picture to use, laid out as its draft starts out or as said. */
 async function use(picture: Buffer, layout?: Partial<LetterPaperLayout>): Promise<void> {
@@ -388,7 +394,7 @@ describe('a letter paper somebody uploads', () => {
     await decide('activate', seen, office()).expect(403)
     await decide('discard', seen, office()).expect(403)
     await decide('remove', seen, office()).expect(403)
-    await preview(office()).expect(403)
+    await preview(seenAt(pictureA), undefined, office()).expect(403)
 
     // The office sees every setting, and may set none.
     expect((await papers(office())).draft).toMatchObject({
@@ -398,7 +404,7 @@ describe('a letter paper somebody uploads', () => {
     expect(await papers(owner(south.id))).toEqual({ active: null, draft: null })
     await http().get(`${root}/draft`).set('x-test-identity', owner(south.id)).expect(404)
     await http().get(`${root}/anderes`).set('x-test-identity', owner()).expect(404)
-    await preview(owner(south.id)).expect(409)
+    await preview(seenAt(pictureA), undefined, owner(south.id)).expect(409)
     await decide('activate', seen, owner(south.id)).expect(409)
 
     expect(await papers()).toMatchObject({ active: null, draft: { sha256: hashOf(pictureA) } })
@@ -470,7 +476,7 @@ describe('the states of a letter paper', () => {
     await decide('activate', seen).expect(409)
     await decide('discard', seen).expect(409)
     await decide('remove', seen).expect(409)
-    await preview().expect(409)
+    await preview(seen).expect(409)
   })
 
   it('go from a draft into use, which empties the draft', async () => {
@@ -527,11 +533,11 @@ describe('the states of a letter paper', () => {
     await setLayout(laidOut(wide), seenAt(pictureA)).expect(200)
     await setLayout(laidOut({ ...wide, pages: 'first' }), seenAt(pictureA, wide)).expect(200)
     expect((await papers()).draft?.layout).toEqual(laidOut({ ...wide, pages: 'first' }))
-    await preview().expect(200)
+    await preview(seenAt(pictureA, { ...wide, pages: 'first' })).expect(200)
     expect(jobs.at(-1)?.html).toContain('@page { margin: 15mm')
 
     await setLayout(laidOut(wide), seenAt(pictureA, { ...wide, pages: 'first' })).expect(200)
-    await preview().expect(200)
+    await preview(seenAt(pictureA, wide)).expect(200)
     expect(jobs.at(-1)?.html).toContain('@page { margin: 52mm')
   })
 
@@ -784,13 +790,15 @@ describe('the preview', () => {
       (await admin.query<{ n: number }>('select count(*)::int as n from files')).rows[0]?.n
 
     await use(pictureA)
-    expect(await widths((await preview().expect(200)).body as Buffer)).toEqual([2480, 2480])
+    expect(await widths((await preview(seenAt(pictureA)).expect(200)).body as Buffer)).toEqual([
+      2480, 2480,
+    ])
 
     await upload(pictureB).expect(200)
     await setTop(33, seenAt(pictureB)).expect(200)
 
     const files = await count()
-    const answer = await preview().expect(200)
+    const answer = await preview(seenAt(pictureB, { followingPagesTopMm: 33 })).expect(200)
 
     expect(answer.headers['content-type']).toBe('application/pdf')
     expect(answer.headers['cache-control']).toBe('no-store')
@@ -806,6 +814,30 @@ describe('the preview', () => {
     expect(await printedOn(await issued())).toEqual([2480, 2480])
   })
 
+  it('treats the tax as on a real document, also for a small business', async () => {
+    await upload(pictureA).expect(200)
+    await preview(seenAt(pictureA)).expect(200)
+    expect(jobs.at(-1)?.html).toContain('19 %')
+    expect(jobs.at(-1)?.html).not.toContain('§ 19 UStG')
+
+    await admin.query(
+      `insert into tenant_parameters (tenant_id, key, valid_from, unit, value)
+       values ($1, 'small_business.claimed', '2026-01-01', 'flag', 1)`,
+      [north.id],
+    )
+
+    try {
+      await preview(seenAt(pictureA)).expect(200)
+      expect(jobs.at(-1)?.html).not.toContain('19 %')
+      expect(jobs.at(-1)?.html).toContain('§ 19 UStG')
+    } finally {
+      await admin.query(
+        "delete from tenant_parameters where tenant_id = $1 and key = 'small_business.claimed'",
+        [north.id],
+      )
+    }
+  })
+
   it('shows settings nobody kept yet, and the document looks the same once they are in use', async () => {
     const count = async () =>
       (await admin.query<{ n: number }>('select count(*)::int as n from files')).rows[0]?.n
@@ -814,7 +846,9 @@ describe('the preview', () => {
     await upload(pictureB).expect(200)
 
     const [before, files] = [await papers(), await count()]
-    const shown = await widths((await previewOf(elsewhere).expect(200)).body as Buffer)
+    const shown = await widths(
+      (await preview(seenAt(pictureB), elsewhere).expect(200)).body as Buffer,
+    )
     const previewed = layoutOf(jobs.at(-1))
 
     expect(shown).toEqual([2481, null])
@@ -845,24 +879,26 @@ describe('the preview', () => {
     await upload(pictureA).expect(200)
 
     const printed = jobs.length
-    const whole = encodeURIComponent(JSON.stringify(elsewhere))
+    const seen = `?seen=${inAddress(seenAt(pictureA).seen)}`
+    const whole = inAddress(elsewhere)
     const refuseAll = async () => {
       for (const [query, sentence] of [
-        ['?layout={', 'nicht lesbar'],
-        ['?layout=', 'nicht lesbar'],
-        [`?layout=${whole}&layout=${whole}`, 'nicht lesbar'],
-        ['?layout=null', 'fehlen'],
-        ['?layout=45', 'fehlen'],
-        [
-          `?layout=${encodeURIComponent(JSON.stringify({ ...elsewhere, footerRaiseMm: 21 }))}`,
-          '0 bis 20 mm',
-        ],
-        [
-          `?layout=${encodeURIComponent(JSON.stringify({ ...elsewhere, pages: 'last' }))}`,
-          'nur auf Seite 1',
-        ],
+        [`${seen}&layout={`, 'nicht lesbar'],
+        [`${seen}&layout=`, 'nicht lesbar'],
+        [`${seen}&layout=${whole}&layout=${whole}`, 'nicht lesbar'],
+        [`${seen}&layout=null`, 'fehlen'],
+        [`${seen}&layout=45`, 'fehlen'],
+        [`${seen}&layout=${inAddress({ ...elsewhere, footerRaiseMm: 21 })}`, '0 bis 20 mm'],
+        [`${seen}&layout=${inAddress({ ...elsewhere, pages: 'last' })}`, 'nur auf Seite 1'],
+        // And without saying which letter paper it is meant for.
+        ['', 'welcher Stand'],
+        [`?layout=${whole}`, 'welcher Stand'],
+        [`?seen={&layout=${whole}`, 'welcher Stand'],
+        [`?seen=null&layout=${whole}`, 'welcher Stand'],
+        [`${seen}&${seen.slice(1)}&layout=${whole}`, 'welcher Stand'],
+        [`?seen=${inAddress({ sha256: hashOf(pictureA) })}&layout=${whole}`, 'welcher Stand'],
       ] as const) {
-        expect(messageOf(await preview(owner(), query).expect(400)), query).toContain(sentence)
+        expect(messageOf(await previewWith(query).expect(400)), query).toContain(sentence)
       }
     }
 
@@ -872,10 +908,10 @@ describe('the preview', () => {
     // Also while another is on its way, which has the one place there is.
     renderer = 'held'
 
-    const first = previewOf(elsewhere).then((answer) => answer.status)
+    const first = preview(seenAt(pictureA), elsewhere).then((answer) => answer.status)
 
     await vi.waitFor(async () => {
-      expect((await previewOf(elsewhere)).status).toBe(503)
+      expect((await preview(seenAt(pictureA), elsewhere)).status).toBe(503)
     })
     await refuseAll()
     renderer = 'working'
@@ -883,21 +919,44 @@ describe('the preview', () => {
       release()
       expect(await Promise.race([first, new Promise((done) => setTimeout(done, 20))])).toBe(200)
     })
-    await previewOf(elsewhere).expect(200)
+    await preview(seenAt(pictureA), elsewhere).expect(200)
+  })
+
+  it('is refused for a letter paper that is not the one there any more, and prints nothing', async () => {
+    await upload(pictureA).expect(200)
+
+    const seen = seenAt(pictureA)
+
+    // Somebody else changes a setting, and then the picture.
+    await setTop(33, seen).expect(200)
+
+    const printed = jobs.length
+
+    expect(messageOf(await preview(seen, elsewhere).expect(409))).toContain('inzwischen geändert')
+    await upload(pictureB).expect(200)
+    expect(messageOf(await preview(seen, elsewhere).expect(409))).toContain('inzwischen geändert')
+    expect(jobs).toHaveLength(printed)
+
+    // It keeps no place either: the one that is there now is shown.
+    await preview(seenAt(pictureB, { followingPagesTopMm: 33 }), elsewhere).expect(200)
   })
 
   it('says why there is none while the renderer is missing or busy with one, and the draft stays', async () => {
     await upload(pictureA).expect(200)
 
     renderer = 'missing'
-    expect(messageOf(await preview().expect(503))).toContain('Der Renderer antwortet nicht')
+    expect(messageOf(await preview(seenAt(pictureA)).expect(503))).toContain(
+      'Der Renderer antwortet nicht',
+    )
 
     renderer = 'held'
 
-    const first = preview().then((answer) => answer.status)
+    const first = preview(seenAt(pictureA)).then((answer) => answer.status)
 
     await vi.waitFor(async () => {
-      expect(messageOf(await preview().expect(503))).toContain('gerade schon eine Vorschau')
+      expect(messageOf(await preview(seenAt(pictureA)).expect(503))).toContain(
+        'gerade schon eine Vorschau',
+      )
     })
     renderer = 'working'
     await vi.waitFor(async () => {
@@ -905,7 +964,7 @@ describe('the preview', () => {
       expect(await Promise.race([first, new Promise((done) => setTimeout(done, 20))])).toBe(200)
     })
 
-    await preview().expect(200)
+    await preview(seenAt(pictureA)).expect(200)
     expect((await papers()).draft?.sha256).toBe(hashOf(pictureA))
   })
 })
@@ -1088,7 +1147,9 @@ describe('a document', () => {
 
     await use(going)
 
-    const draft = await issuableDraft(app, office(), customerId)
+    // Of today: issuing does not date it anew, a write that would wait for the
+    // deletion before the letterhead is read, and find the paper gone by then.
+    const draft = await issuableDraft(app, office(), customerId, { documentDate: todayInGermany() })
     const taking = await admin.connect()
 
     try {

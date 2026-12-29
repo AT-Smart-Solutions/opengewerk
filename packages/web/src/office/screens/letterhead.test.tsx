@@ -411,6 +411,45 @@ describe('the letter paper', () => {
     })
   })
 
+  it.each([
+    ['activate', 'Aktivieren', 'Aktivieren', 'b', 'Der Entwurf des Briefpapiers'],
+    ['discard', 'Entwurf verwerfen', 'Verwerfen', 'b', 'Der Entwurf des Briefpapiers'],
+    ['remove', 'Briefpapier entfernen', 'Entfernen', 'a', 'Das aktive Briefpapier'],
+  ])(
+    'decides on the one it asked about, also when another is read meanwhile: %s',
+    async (what, press, confirm, letter, picture) => {
+      const person = await show(withPaper(paper('a'), paper('b')))
+
+      serverSays('POST', `${root}/${what}`, { message: 'Es wurde inzwischen geändert.' }, 409)
+      await person.click(await screen.findByRole('button', { name: press }))
+
+      const dialog = await screen.findByRole('alertdialog')
+      const asked = dialog.textContent
+
+      // Somebody else changes both, and the screen learns of it with the question open.
+      serverSays(
+        'GET',
+        '/settings/letterhead',
+        withPaper(paper('c'), paper('d', { pages: 'first' })),
+      )
+      act(() => {
+        window.dispatchEvent(new Event('visibilitychange'))
+      })
+      await waitFor(() => {
+        expect(screen.getByAltText<HTMLImageElement>(picture).src).toContain(
+          (letter === 'a' ? 'c' : 'd').repeat(64),
+        )
+      })
+      expect(dialog.textContent).toBe(asked)
+
+      await person.click(within(dialog).getByRole('button', { name: confirm }))
+      expect((await screen.findByRole('alert')).textContent).toContain('inzwischen geändert')
+      expect(calls.filter((call) => call.method === 'POST')).toMatchObject([
+        { path: `${root}/${what}`, body: seen(letter) },
+      ])
+    },
+  )
+
   it('drops the draft, and takes the paper in use away, each for the one it shows', async () => {
     const person = await show(withPaper(paper('a'), paper('b')))
 
@@ -555,6 +594,26 @@ describe('the letter paper', () => {
     expect(top().value).toBe('60')
   })
 
+  it('names what waits for the settings, and activating only with a draft', async () => {
+    const said = () => screen.getByText(/Erst übernehmen/).textContent
+    const person = await show(withPaper(paper('a'), null))
+
+    await person.click(await screen.findByLabelText('Weglassen'))
+    expect(button('Aktivieren')).toBeNull()
+    expect(said()).not.toContain('Aktivieren')
+    expect(said()).toContain('Daraus wird ein Entwurf')
+    expect(said()).toContain('Ein anderes Bild wählen geht, sobald')
+
+    // Somebody else begins a draft, and what waits is that as well.
+    serverSays('GET', '/settings/letterhead', withPaper(paper('a'), paper('b')))
+    act(() => {
+      window.dispatchEvent(new Event('visibilitychange'))
+    })
+    await screen.findByRole('button', { name: 'Aktivieren' })
+    await person.click(field('Weglassen'))
+    expect(said()).toContain('Aktivieren und ein anderes Bild wählen geht, sobald')
+  })
+
   it('previews what is on the screen, and lets nothing go on without it', async () => {
     const person = await show(withPaper(paper('a'), paper('b')))
     const tab = aTab()
@@ -579,11 +638,13 @@ describe('the letter paper', () => {
       expect(tab.location.href).toBe('blob:vorschau')
     })
 
-    const asked = calls.find((call) => call.path.startsWith(`${root}/preview`))?.path ?? ''
-
-    expect(JSON.parse(new URLSearchParams(asked.split('?')[1]).get('layout') ?? '')).toEqual(
-      laidOut({ senderLine: false }),
+    const asked = new URLSearchParams(
+      calls.find((call) => call.path.startsWith(`${root}/preview`))?.path.split('?')[1],
     )
+
+    expect(JSON.parse(asked.get('layout') ?? '')).toEqual(laidOut({ senderLine: false }))
+    // For the draft that is shown, as it is kept.
+    expect({ seen: JSON.parse(asked.get('seen') ?? '') as unknown }).toEqual(seen('b'))
     expect(calls.some((call) => call.method !== 'GET')).toBe(false)
 
     // Put back by hand, there is nothing left to keep.
@@ -893,6 +954,30 @@ describe('the letter paper', () => {
     })
   })
 
+  const previewOf = (letter: string) =>
+    `${root}/preview?seen=${encodeURIComponent(JSON.stringify(seen(letter).seen))}` +
+    `&layout=${encodeURIComponent(JSON.stringify(laidOut()))}`
+
+  it('closes the tab of a preview for a paper that is another by now, and shows that one', async () => {
+    const person = await show(withPaper(null, paper('a')))
+    const tab = aTab()
+
+    vi.stubGlobal('open', () => tab)
+    await screen.findByRole('button', { name: 'Vorschau öffnen' })
+    serverSays('GET', previewOf('a'), { message: 'Es wurde inzwischen geändert.' }, 409)
+    serverSays('GET', '/settings/letterhead', withPaper(null, paper('b')))
+    await person.click(screen.getByRole('button', { name: 'Vorschau öffnen' }))
+
+    expect((await screen.findByRole('alert')).textContent).toContain('inzwischen geändert')
+    expect(tab.close).toHaveBeenCalled()
+    expect(tab.location.href).toBe('')
+    await waitFor(() => {
+      expect(screen.getByAltText<HTMLImageElement>('Der Entwurf des Briefpapiers').src).toContain(
+        'b'.repeat(64),
+      )
+    })
+  })
+
   it('opens the preview in a tab, and closes it again with the reason when there is none', async () => {
     const person = await show(withPaper(null, paper('a')))
     const tab = aTab()
@@ -906,12 +991,7 @@ describe('the letter paper', () => {
     })
     expect(tab.close).not.toHaveBeenCalled()
 
-    serverSays(
-      'GET',
-      `${root}/preview?layout=${encodeURIComponent(JSON.stringify(laidOut()))}`,
-      { message: 'Der Renderer antwortet nicht.' },
-      503,
-    )
+    serverSays('GET', previewOf('a'), { message: 'Der Renderer antwortet nicht.' }, 503)
     await person.click(await screen.findByRole('button', { name: 'Vorschau öffnen' }))
     expect((await screen.findByRole('alert')).textContent).toContain('Der Renderer antwortet nicht')
     expect(tab.close).toHaveBeenCalled()

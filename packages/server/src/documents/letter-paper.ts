@@ -16,7 +16,7 @@ import {
   LetterPaperRefused,
   readLetterPaper,
 } from './letter-paper-image.js'
-import { legalPagesOf, withoutPaperMark } from './template.js'
+import { hasAnnexes, legalPagesOf, withoutPaperMark } from './template.js'
 
 /**
  * The letter paper of a business behind the pages of a printed document
@@ -191,9 +191,7 @@ export async function finishedPrint(
       ? printed
       : await withLetterPaper(printed, paper.picture, {
           following: paper.layout.pages === 'first',
-          fromMark: content?.lines.some((line) => line.durability !== null)
-            ? withoutPaperMark
-            : null,
+          fromMark: content !== null && hasAnnexes(content) ? withoutPaperMark : null,
           last: legalPages.length,
         })
 

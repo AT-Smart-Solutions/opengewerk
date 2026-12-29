@@ -7,10 +7,18 @@ import { saveFile } from './save-file.js'
  * To be called by the press itself: a tab opened only after the server
  * answered is one a browser blocks. Null where it blocked this one as well.
  *
+ * Null too in a browser that saves every PDF instead of showing it: the tab
+ * would never leave this page, and the file be named after the address of the
+ * blob. Only where it says so; an older one that does not know gets the tab.
+ *
  * The page in it is under the policy of ours (`shellPolicy`), which takes no
  * style sheet written here. So everything is set on the elements themselves.
  */
 export function openWaitingTab(): Window | null {
+  if (!((navigator as Partial<Navigator>).pdfViewerEnabled ?? true)) {
+    return null
+  }
+
   const tab = window.open('', '_blank')
 
   if (tab === null) {

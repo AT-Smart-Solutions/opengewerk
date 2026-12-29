@@ -9,7 +9,7 @@ Statt Name und Logo können neue Belege auf dem Briefpapier des Betriebs erschei
 1. **Briefpapier wählen.** Das Bild ist zuerst ein Entwurf, an den Belegen ändert sich noch nichts.
 2. **Einstellen**, wie der Beleg auf Ihr Briefpapier passt, siehe unten.
 3. **Vorschau öffnen.** Sie zeigt einen erfundenen Beleg mit mehreren Seiten, mit Ihrem Briefkopf in der Fußzeile und mit den Einstellungen, wie sie gerade auf dem Bildschirm stehen. Ändern und ansehen geht so oft, bis es passt.
-4. **Einstellungen übernehmen.** Erst danach lässt sich der Entwurf aktivieren oder ein anderes Bild wählen.
+4. **Einstellungen übernehmen**, falls Sie etwas geändert haben. Der Entwurf lässt sich dann erst danach aktivieren und ein anderes Bild erst danach wählen.
 5. **Aktivieren.** Ab jetzt trägt jeder Beleg das Briefpapier, der festgeschrieben wird.
 
 Das können Sie einstellen:

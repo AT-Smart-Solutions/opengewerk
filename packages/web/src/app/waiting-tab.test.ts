@@ -19,6 +19,7 @@ beforeEach(() => {
 
 afterEach(() => {
   Reflect.deleteProperty(HTMLElement.prototype, 'animate')
+  Reflect.deleteProperty(navigator, 'pdfViewerEnabled')
   document.documentElement.style.colorScheme = ''
   vi.unstubAllGlobals()
   vi.restoreAllMocks()
@@ -30,6 +31,24 @@ const opened = () => {
   vi.stubGlobal('open', () => tab)
 
   return { tab, waiting: openWaitingTab() }
+}
+
+/** What the browser says about showing a PDF itself; undefined in one that does not know. */
+function viewerIs(enabled: boolean | undefined): void {
+  Object.defineProperty(navigator, 'pdfViewerEnabled', { configurable: true, value: enabled })
+}
+
+/** The names of the files handed to the browser to save, from now on. */
+function savedNames(): string[] {
+  const saved: string[] = []
+
+  vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (
+    this: HTMLAnchorElement,
+  ) {
+    saved.push(this.download)
+  })
+
+  return saved
 }
 
 describe('a tab that waits for a PDF', () => {
@@ -86,14 +105,9 @@ describe('a tab that waits for a PDF', () => {
   })
 
   it('is not needed: where the browser blocked it, the PDF is saved', async () => {
-    const saved: string[] = []
+    const saved = savedNames()
 
     vi.stubGlobal('open', () => null)
-    vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (
-      this: HTMLAnchorElement,
-    ) {
-      saved.push(this.download)
-    })
 
     const waiting = openWaitingTab()
 
@@ -102,4 +116,33 @@ describe('a tab that waits for a PDF', () => {
     await showInTab(waiting, () => Promise.resolve({ ...file, name: null }), 'PDF.pdf')
     expect(saved).toEqual(['Angebot.pdf', 'PDF.pdf'])
   })
+
+  it('is not opened where the browser saves every PDF, which then has its name', async () => {
+    const saved = savedNames()
+
+    viewerIs(false)
+
+    const { tab, waiting } = opened()
+
+    expect(waiting).toBeNull()
+    await showInTab(waiting, () => Promise.resolve(file), 'PDF.pdf')
+    expect(saved).toEqual(['Angebot.pdf'])
+    expect(tab.location.href).toBe('')
+  })
+
+  it.each([true, undefined])(
+    'is opened where the browser shows a PDF or does not say: %s',
+    async (enabled) => {
+      const saved = savedNames()
+
+      viewerIs(enabled)
+
+      const { tab, waiting } = opened()
+
+      expect(waiting).toBe(tab)
+      await showInTab(waiting, () => Promise.resolve(file), 'PDF.pdf')
+      expect(tab.location.href).toBe('blob:pdf')
+      expect(saved).toEqual([])
+    },
+  )
 })

@@ -123,10 +123,15 @@ export function decidePaper(
   })
 }
 
-/** A made up document on the letter paper, laid out like this, as the PDF a real one becomes. */
-export function previewPaper(layout: LetterPaperLayout): Promise<RequestedFile> {
+/** A made up document on a letter paper, laid out like this, as the PDF a real one becomes. */
+export function previewPaper(
+  paper: LetterPaperView,
+  layout: LetterPaperLayout,
+): Promise<RequestedFile> {
+  const inAddress = (value: unknown) => encodeURIComponent(JSON.stringify(value))
+
   return requestFile(
-    `${paperPath}/preview?layout=${encodeURIComponent(JSON.stringify(layout))}`,
+    `${paperPath}/preview?seen=${inAddress(seen(paper).seen)}&layout=${inAddress(layout)}`,
     'application/pdf',
   )
 }

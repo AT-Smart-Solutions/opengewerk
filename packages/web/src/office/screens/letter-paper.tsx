@@ -46,6 +46,12 @@ function saidWhy(error: unknown, fallback: string): string {
 
 type Question = 'activate' | 'discard' | 'remove'
 
+/** A question that is open, and the letter paper it was asked about. */
+interface Asked {
+  readonly what: Question
+  readonly paper: LetterPaperView
+}
+
 /** On which pages a letter paper lies, inside a sentence. */
 const onPages: Readonly<Record<LetterPaperPages, string>> = {
   all: 'auf jeder Seite',
@@ -155,7 +161,7 @@ export function LetterPaperSection({
 }) {
   const queries = useQueryClient()
   const [trouble, setTrouble] = useState<string | null>(null)
-  const [asking, setAsking] = useState<Question | null>(null)
+  const [asking, setAsking] = useState<Asked | null>(null)
   const picker = useRef<HTMLInputElement>(null)
 
   const shown = draft ?? active
@@ -181,6 +187,13 @@ export function LetterPaperSection({
   // The settings are kept, and what stands now is still to be read.
   const [unread, setUnread] = useState(false)
 
+  // Changed by somebody else: show what is there now, beside the reason.
+  const readChanged = async (error: unknown) => {
+    if (error instanceof RequestRefused && error.status === 409) {
+      await readAnew(queries, letterheadKey)
+    }
+  }
+
   const done = {
     onSuccess: async () => {
       setTrouble(null)
@@ -193,11 +206,7 @@ export function LetterPaperSection({
     onError: async (error: unknown) => {
       setAsking(null)
       setTrouble(saidWhy(error, 'Das Briefpapier ließ sich nicht ändern.'))
-
-      // Changed by somebody else: show what is there now, beside the reason.
-      if (error instanceof RequestRefused && error.status === 409) {
-        await readAnew(queries, letterheadKey)
-      }
+      await readChanged(error)
     },
   }
 
@@ -218,23 +227,30 @@ export function LetterPaperSection({
   })
   const decide = useMutation({
     mutationKey: paperWrite,
-    mutationFn: ({ what, paper }: { what: Question; paper: LetterPaperView }) =>
-      decidePaper(what, paper),
+    mutationFn: ({ what, paper }: Asked) => decidePaper(what, paper),
     ...done,
   })
   const preview = useMutation({
-    mutationFn: ({ tab, layout }: { tab: Window | null; layout: LetterPaperLayout }) =>
-      showInTab(tab, () => previewPaper(layout), 'Vorschau Briefpapier.pdf'),
+    mutationFn: ({
+      tab,
+      paper,
+      layout,
+    }: {
+      tab: Window | null
+      paper: LetterPaperView
+      layout: LetterPaperLayout
+    }) => showInTab(tab, () => previewPaper(paper, layout), 'Vorschau Briefpapier.pdf'),
     onSuccess: () => {
       setTrouble(null)
     },
-    onError: (error) => {
+    onError: async (error) => {
       setTrouble(saidWhy(error, 'Die Vorschau kam nicht an.'))
+      await readChanged(error)
     },
   })
 
   const busy = useIsMutating({ mutationKey: paperWrite }) > 0
-  const question = asking === null ? null : questionsOn(draft?.layout.pages ?? 'all')[asking]
+  const question = asking === null ? null : questionsOn(asking.paper.layout.pages)[asking.what]
 
   return (
     <Panel title="Eigenes Briefpapier" roomy>
@@ -245,10 +261,8 @@ export function LetterPaperSection({
         tone={question?.tone ?? 'danger'}
         busy={busy}
         onConfirm={() => {
-          const paper = asking === 'remove' ? active : draft
-
-          if (asking !== null && paper !== null) {
-            decide.mutate({ what: asking, paper })
+          if (asking !== null) {
+            decide.mutate(asking)
           }
         }}
         onCancel={() => {
@@ -269,7 +283,7 @@ export function LetterPaperSection({
         {active ? <Sheet which="active" paper={active} label="Aktiv" /> : null}
         {draft ? <Sheet which="draft" paper={draft} label="Entwurf, noch nicht aktiv" /> : null}
         {shown === null ? (
-          <div className="flex h-[212px] w-[150px] shrink-0 items-center justify-center rounded-control border border-line bg-paper p-2">
+          <div className="flex h-[212px] w-[150px] shrink-0 items-center justify-center rounded-control border border-line bg-surface-sunken p-2">
             <p className="text-center text-[13px] leading-[1.4] text-ink-muted">
               Noch kein Briefpapier.
             </p>
@@ -297,13 +311,13 @@ export function LetterPaperSection({
             />
           ) : null}
 
-          {mayWrite && onScreen ? (
+          {mayWrite && shown && onScreen ? (
             <div className="flex flex-wrap gap-2">
               <Button
                 icon={Eye}
                 disabled={preview.isPending || busy || wrong}
                 onClick={() => {
-                  preview.mutate({ tab: openWaitingTab(), layout: onScreen.layout })
+                  preview.mutate({ tab: openWaitingTab(), paper: shown, layout: onScreen.layout })
                 }}
               >
                 {preview.isPending ? 'Vorschau entsteht' : 'Vorschau öffnen'}
@@ -315,7 +329,7 @@ export function LetterPaperSection({
                     icon={Check}
                     disabled={busy || unkept}
                     onClick={() => {
-                      setAsking('activate')
+                      setAsking({ what: 'activate', paper: draft })
                     }}
                   >
                     Aktivieren
@@ -323,7 +337,7 @@ export function LetterPaperSection({
                   <Button
                     disabled={busy}
                     onClick={() => {
-                      setAsking('discard')
+                      setAsking({ what: 'discard', paper: draft })
                     }}
                   >
                     Entwurf verwerfen
@@ -352,7 +366,7 @@ export function LetterPaperSection({
                 <Button
                   disabled={busy}
                   onClick={() => {
-                    setAsking('remove')
+                    setAsking({ what: 'remove', paper: active })
                   }}
                 >
                   Briefpapier entfernen
@@ -558,7 +572,9 @@ function LayoutForm({
             {unread
               ? 'Die Einstellungen sind übernommen. Der neue Stand wird noch geladen.'
               : unkept
-                ? 'Erst übernehmen: Aktivieren und ein anderes Bild wählen geht, sobald die Einstellungen übernommen sind.' +
+                ? (becomesDraft
+                    ? 'Erst übernehmen: Daraus wird ein Entwurf. Ein anderes Bild wählen geht, sobald die Einstellungen übernommen sind.'
+                    : 'Erst übernehmen: Aktivieren und ein anderes Bild wählen geht, sobald die Einstellungen übernommen sind.') +
                   (wrong ? '' : ' Die Vorschau zeigt sie schon jetzt.')
                 : becomesDraft
                   ? 'Eine Änderung wird zuerst ein Entwurf.'
