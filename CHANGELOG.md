@@ -531,6 +531,22 @@ die Versionsnummern folgen der [Semantischen Versionierung](https://semver.org/l
 
 ### Behoben
 
+- Ein Lieferant mit einem großen Katalog lässt sich wieder löschen (#1443): 100.000 importierte Artikel mit ihren
+  Preisen gehen in knapp 20 Sekunden mit, vorher brauchten 20.000 schon 72. Der Rest des Betriebs speichert
+  währenddessen weiter, bisher wartete er so lange. Das Änderungsprotokoll hält das Löschen als einen Eintrag fest und
+  nennt die Zahl der Artikel, der Preise und der Artikel mit neuem Hauptlieferanten; von Hand Eingetragenes steht weiter
+  einzeln darin. Warum: Es bekam für jeden importierten Artikel vier Einträge, obwohl der Import selbst als einer darin
+  steht.
+- Löscht jemand einen Lieferanten, während ein DATANORM-Import für ihn läuft, bricht die Übernahme ab und sagt es (#1443).
+  Ebenso bekommt ein Artikel keinen Lieferanten mehr, den jemand im selben Moment löscht. Warum: Die Artikel blieben an
+  einem Lieferanten hängen, den es nicht mehr gab.
+- Ein Artikel mit Lieferanten behält immer einen Hauptlieferanten, auch wenn jemand den bisherigen löscht und im selben
+  Moment jemand anderes oder ein Import einen neuen einträgt (#1446). Zwei erste Lieferanten zugleich gehen nacheinander
+  durch. Warum: Der Artikel blieb sonst ohne Hauptlieferanten, und sein Verkaufspreis folgte keinem Einkaufspreis mehr.
+  Fehlt er einem Artikel schon, wählt man ihn dort unter Lieferanten.
+- Trägt jemand während einer Übernahme einen Preis für denselben Artikel und denselben Tag ein, nennt der abgebrochene
+  Import den Grund (#1444). Nimmt jemand dem Artikel die EAN, über die der Import ihn gefunden hat, merkt die Übernahme
+  auch das. Warum: Im Büro stand nur, dass die Übernahme abgebrochen ist.
 - Eine erfasste oder geänderte Eingangsrechnung steht mit ihren Positionen ganz in der Transaktion der Anfrage (#1448).
   Warum: Eine verschachtelte Transaktion schloss sie vorzeitig ab, und ein Fehler danach hätte die Rechnung nicht mehr
   zurückgenommen.
