@@ -729,6 +729,21 @@ describe('the letter paper', () => {
     ])
   })
 
+  it('is not stuck where somebody else locks the room over a length half typed', async () => {
+    const person = await show(withPaper(null, paper('a', { followingPagesTopMm: 52 })))
+
+    await screen.findByLabelText('Raum oben auf Folgeseiten')
+    await typeOver(person, top(), '6')
+    expect(locked('Vorschau öffnen')).toBe(true)
+    await readsAnew(withPaper(null, paper('a', { followingPagesTopMm: 52, pages: 'first' })))
+    await waitFor(() => {
+      expect(field('Nur Seite 1').checked).toBe(true)
+    })
+    expect(top().value).toBe('52')
+    expect(locked('Vorschau öffnen')).toBe(false)
+    expect(locked('Aktivieren')).toBe(false)
+  })
+
   it('keeps a length set back after an answer got lost (#1460)', async () => {
     const person = await show(withPaper(null, paper('a')))
 

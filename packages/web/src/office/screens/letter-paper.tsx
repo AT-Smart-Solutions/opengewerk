@@ -179,7 +179,11 @@ export function LetterPaperSection({
   // What somebody changed and did not keep yet stays where somebody else sets
   // another letter paper meanwhile, and what nobody touched shows theirs.
   const [settings, setSettings, , , lost] = useFollowingDraft(settingsOf(shown))
-  const typed = shown && settings
+  // The room is locked with the first page alone. Where somebody else set that over a
+  // length half typed, it could not be put right there any more: the kept one stands.
+  const stuck =
+    settings.pages === 'first' && followingPagesTopProblem(millimetres(settings.top)) !== null
+  const typed = shown && (stuck ? { ...settings, top: settingsOf(shown).top } : settings)
   const onScreen = typed && read(typed)
   const wrong =
     onScreen !== null && (onScreen.topProblem !== null || onScreen.raiseProblem !== null)
