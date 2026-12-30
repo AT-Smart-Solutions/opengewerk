@@ -456,45 +456,6 @@ describe('the letter paper', () => {
     })
   })
 
-  it.each([
-    ['activate', 'Aktivieren', 'Aktivieren', 'b', 'Der Entwurf des Briefpapiers'],
-    ['discard', 'Entwurf verwerfen', 'Verwerfen', 'b', 'Der Entwurf des Briefpapiers'],
-    ['remove', 'Briefpapier entfernen', 'Entfernen', 'a', 'Das aktive Briefpapier'],
-  ])(
-    'decides on the one it asked about, also when another is read meanwhile: %s',
-    async (what, press, confirm, letter, picture) => {
-      const person = await show(withPaper(paper('a'), paper('b')))
-
-      serverSays('POST', `${root}/${what}`, { message: 'Es wurde inzwischen geändert.' }, 409)
-      await person.click(await screen.findByRole('button', { name: press }))
-
-      const dialog = await screen.findByRole('alertdialog')
-      const asked = dialog.textContent
-
-      // Somebody else changes both, and the screen learns of it with the question open.
-      serverSays(
-        'GET',
-        '/settings/letterhead',
-        withPaper(paper('c'), paper('d', { pages: 'first' })),
-      )
-      act(() => {
-        window.dispatchEvent(new Event('visibilitychange'))
-      })
-      await waitFor(() => {
-        expect(screen.getByAltText<HTMLImageElement>(picture).src).toContain(
-          (letter === 'a' ? 'c' : 'd').repeat(64),
-        )
-      })
-      expect(dialog.textContent).toBe(asked)
-
-      await person.click(within(dialog).getByRole('button', { name: confirm }))
-      expect((await screen.findByRole('alert')).textContent).toContain('inzwischen geändert')
-      expect(calls.filter((call) => call.method === 'POST')).toMatchObject([
-        { path: `${root}/${what}`, body: seen(letter) },
-      ])
-    },
-  )
-
   it('drops the draft, and takes the paper in use away, each for the one it shows', async () => {
     const person = await show(withPaper(paper('a'), paper('b')))
 
@@ -573,7 +534,10 @@ describe('the letter paper', () => {
       { path: `${root}/layout`, body: { ...seen('a'), layout: laidOut(elsewhere) } },
     ])
     expect(onScreen()).toEqual(elsewhere)
-    expect(locked('Aktivieren')).toBe(false)
+    // Held for a moment more, until the change is through.
+    await waitFor(() => {
+      expect(locked('Aktivieren')).toBe(false)
+    })
   })
 
   it('takes a footer 0 to 20 mm further up, and neither keeps nor shows anything else', async () => {
@@ -655,7 +619,7 @@ describe('the letter paper', () => {
       window.dispatchEvent(new Event('visibilitychange'))
     })
     await screen.findByRole('button', { name: 'Aktivieren' })
-    await person.click(field('Weglassen'))
+    expect(field('Weglassen').checked).toBe(true)
     expect(said()).toContain('Aktivieren und ein anderes Bild wählen geht, sobald')
   })
 
@@ -703,26 +667,101 @@ describe('the letter paper', () => {
     ['followingPagesTopMm', 60],
     ['senderLine', false],
     ['footerRaiseMm', 9],
-  ] as const)('shows what somebody else set meanwhile: %s', async (name, value) => {
+  ] as const)(
+    'shows what somebody else set meanwhile, beside what is typed: %s',
+    async (name, value) => {
+      const person = await show(withPaper(null, paper('a')))
+
+      await screen.findByLabelText('Fußzeile höher setzen')
+      await person.clear(raise())
+      await person.type(raise(), '3')
+
+      // The answer to a button is where the screen learns of it.
+      serverSays('POST', `${root}/discard`, { message: 'Es wurde inzwischen geändert.' }, 409)
+      serverSays('GET', '/settings/letterhead', withPaper(null, paper('a', { [name]: value })))
+      await person.click(screen.getByRole('button', { name: 'Entwurf verwerfen' }))
+      await person.click(await screen.findByRole('button', { name: 'Verwerfen' }))
+
+      await vi.waitFor(() => {
+        const { version: _, ...now } = laidOut({ [name]: value, footerRaiseMm: 3 })
+
+        expect(onScreen()).toEqual(now)
+      })
+      expect(button('Einstellungen übernehmen')).toBeTruthy()
+    },
+  )
+
+  const readsAnew = async (view: unknown) => {
+    serverSays('GET', '/settings/letterhead', view)
+    await act(async () => {
+      window.dispatchEvent(new Event('visibilitychange'))
+      await Promise.resolve()
+    })
+  }
+
+  it('keeps what is typed where somebody else changes the draft, and keeps both (#1460)', async () => {
     const person = await show(withPaper(null, paper('a')))
 
     await screen.findByLabelText('Fußzeile höher setzen')
-    await person.clear(raise())
-    await person.type(raise(), '3')
-
-    // The answer to a button is where the screen learns of it.
-    serverSays('POST', `${root}/discard`, { message: 'Es wurde inzwischen geändert.' }, 409)
-    serverSays('GET', '/settings/letterhead', withPaper(null, paper('a', { [name]: value })))
-    await person.click(screen.getByRole('button', { name: 'Entwurf verwerfen' }))
-    await person.click(await screen.findByRole('button', { name: 'Verwerfen' }))
-
-    await vi.waitFor(() => {
-      const { version: _, ...now } = laidOut({ [name]: value })
-
-      expect(onScreen()).toEqual(now)
+    await typeOver(person, raise(), '8')
+    await readsAnew(withPaper(null, paper('a', { senderLine: false })))
+    await waitFor(() => {
+      expect(field('Weglassen').checked).toBe(true)
     })
-    expect(button('Einstellungen übernehmen')).toBeNull()
+    expect(raise().value).toBe('8')
+
+    becomes(
+      'PUT',
+      `${root}/layout`,
+      withPaper(null, paper('a', { senderLine: false, footerRaiseMm: 8 })),
+    )
+    await person.click(screen.getByRole('button', { name: 'Einstellungen übernehmen' }))
+    await waitFor(() => {
+      expect(button('Einstellungen übernehmen')).toBeNull()
+    })
+    expect(calls.filter((call) => call.method === 'PUT')).toMatchObject([
+      {
+        body: {
+          ...seen('a', { senderLine: false }),
+          layout: laidOut({ senderLine: false, footerRaiseMm: 8 }),
+        },
+      },
+    ])
   })
+
+  it('keeps a length set back after an answer got lost (#1460)', async () => {
+    const person = await show(withPaper(null, paper('a')))
+
+    await screen.findByLabelText('Fußzeile höher setzen')
+    await typeOver(person, raise(), '8')
+    serverSays('PUT', `${root}/layout`, null, 502)
+    await person.click(screen.getByRole('button', { name: 'Einstellungen übernehmen' }))
+    await screen.findByRole('alert')
+    await typeOver(person, raise(), '0')
+    // It came through all the same.
+    await readsAnew(withPaper(null, paper('a', { footerRaiseMm: 8 })))
+    expect(await screen.findByRole('button', { name: 'Einstellungen übernehmen' })).toBeTruthy()
+    expect(raise().value).toBe('0')
+  })
+
+  it.each([
+    ['Aktivieren', paper('b'), paper('c')],
+    ['Entwurf verwerfen', paper('b'), paper('a', { senderLine: false })],
+    ['Briefpapier entfernen', paper('c'), paper('a')],
+  ])(
+    'takes a question back where somebody else sets another one: %s (#1460)',
+    async (name, active, draft) => {
+      const person = await show(withPaper(paper('b'), paper('a')))
+
+      await person.click(await screen.findByRole('button', { name }))
+      expect(await screen.findByRole('alertdialog')).toBeTruthy()
+      await readsAnew(withPaper(active, draft))
+      await waitFor(() => {
+        expect(screen.queryByRole('alertdialog')).toBeNull()
+      })
+      expect(calls.some((call) => call.method === 'POST')).toBe(false)
+    },
+  )
 
   it('takes nothing typed into a draft over to the paper in use, also where both look alike', async () => {
     const person = await show(withPaper(paper('a'), paper('a')))
@@ -1057,6 +1096,33 @@ describe('the letter paper', () => {
     await person.click(await screen.findByRole('button', { name: 'Vorschau öffnen' }))
     expect((await screen.findByRole('alert')).textContent).toContain('Der Renderer antwortet nicht')
     expect(tab.close).toHaveBeenCalled()
+  })
+
+  it('still says why nothing was activated when a preview from before arrives', async () => {
+    const person = await show(withPaper(null, paper('a')))
+    const tab = aTab()
+
+    vi.stubGlobal('open', () => tab)
+    vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:vorschau')
+    await screen.findByRole('button', { name: 'Vorschau öffnen' })
+
+    const release = holdAnswer('GET', previewOf('a'))
+
+    await person.click(screen.getByRole('button', { name: 'Vorschau öffnen' }))
+    serverSays('POST', `${root}/activate`, { message: 'Gerade nicht.' }, 503)
+    await person.click(screen.getByRole('button', { name: 'Aktivieren' }))
+    await person.click(
+      within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Aktivieren' }),
+    )
+    expect((await screen.findByRole('alert')).textContent).toBe('Gerade nicht.')
+    release()
+    await waitFor(() => {
+      expect(tab.location.href).toBe('blob:vorschau')
+    })
+    await waitFor(() => {
+      expect(locked('Vorschau öffnen')).toBe(false)
+    })
+    expect(screen.getByRole('alert').textContent).toBe('Gerade nicht.')
   })
 
   it('is shown to the office with nothing to press', async () => {

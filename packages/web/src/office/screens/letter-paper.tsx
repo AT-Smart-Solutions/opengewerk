@@ -1,4 +1,5 @@
 import {
+  defaultLetterPaperLayout,
   followingPagesTopProblem,
   followingPagesTopRange,
   footerRaiseProblem,
@@ -13,7 +14,7 @@ import {
   smallestLetterPaper,
 } from '@opengewerk/domain'
 import { Button, Choice, Confirm, Field, Panel } from '@opengewerk/platform-web'
-import { readAnew } from '@opengewerk/platform-web/session'
+import { readAnew, useFollowingDraft } from '@opengewerk/platform-web/session'
 import { RequestRefused } from '@opengewerk/platform-web/sync'
 import { useIsMutating, useMutation, useQueryClient } from '@tanstack/react-query'
 import { Check, Eye, Upload } from 'lucide-react'
@@ -50,6 +51,8 @@ type Question = 'activate' | 'discard' | 'remove'
 interface Asked {
   readonly what: Question
   readonly paper: LetterPaperView
+  /** The settings on the screen belong to it, and are gone with it. */
+  readonly shown: boolean
 }
 
 /** On which pages a letter paper lies, inside a sentence. */
@@ -105,6 +108,10 @@ function typedFrom(layout: LetterPaperLayout): Typed {
   }
 }
 
+/** The settings a letter paper is kept with, or those one starts with while there is none. */
+const settingsOf = (paper: LetterPaperView | null) =>
+  typedFrom(paper?.layout ?? defaultLetterPaperLayout)
+
 const millimetres = (typed: string) => (/^\d+$/.test(typed.trim()) ? Number(typed) : Number.NaN)
 
 /** What is on the screen as a layout, with why a length is refused beside it. */
@@ -124,18 +131,11 @@ function read(typed: Typed) {
   }
 }
 
-/**
- * Which letter paper the settings belong to: another picture or layout begins
- * them anew, and so does the one in use where its draft looked just like it.
- */
-function stateOf(paper: LetterPaperView | null, isDraft: boolean): string {
-  if (paper === null) {
-    return ''
-  }
-
-  const { pages, followingPagesTopMm, senderLine, footerRaiseMm } = paper.layout
-
-  return [isDraft, paper.sha256, pages, followingPagesTopMm, senderLine, footerRaiseMm].join(' ')
+/** Whether both are the same picture, laid out the same: what the server takes a change for. */
+function isSame(one: LetterPaperView, other: LetterPaperView | null): boolean {
+  return (
+    other !== null && one.sha256 === other.sha256 && sameLetterPaperLayout(one.layout, other.layout)
+  )
 }
 
 /**
@@ -164,23 +164,22 @@ export function LetterPaperSection({
 }) {
   const queries = useQueryClient()
   const [trouble, setTrouble] = useState<string | null>(null)
+  // Of its own: a preview that comes late says nothing about a change made since.
+  const [unseen, setUnseen] = useState<string | null>(null)
   const [asking, setAsking] = useState<Asked | null>(null)
+
+  // Asked about the one that stood there: of another, somebody has to ask anew.
+  if (asking !== null && !isSame(asking.paper, asking.what === 'remove' ? active : draft)) {
+    setAsking(null)
+  }
+
   const picker = useRef<HTMLInputElement>(null)
 
   const shown = draft ?? active
-  const state = stateOf(shown, draft !== null)
-  // What somebody changed and did not keep yet, and for which letter paper.
-  // Once another one is there, by this person or by somebody else, it is gone.
-  const [edit, setEdit] = useState<{ readonly of: string; readonly typed: Typed | null }>({
-    of: state,
-    typed: null,
-  })
-
-  if (edit.of !== state) {
-    setEdit({ of: state, typed: null })
-  }
-
-  const typed = shown && ((edit.of === state ? edit.typed : null) ?? typedFrom(shown.layout))
+  // What somebody changed and did not keep yet stays where somebody else sets
+  // another letter paper meanwhile, and what nobody touched shows theirs.
+  const [settings, setSettings, , , lost] = useFollowingDraft(settingsOf(shown))
+  const typed = shown && settings
   const onScreen = typed && read(typed)
   const wrong =
     onScreen !== null && (onScreen.topProblem !== null || onScreen.raiseProblem !== null)
@@ -197,9 +196,18 @@ export function LetterPaperSection({
     }
   }
 
+  // After a change of this person the settings begin anew, also where somebody has
+  // set back meanwhile what stood there before, which looks as if nothing had been read.
+  const begin = () => {
+    const paper = queries.getQueryData<LetterheadView>(letterheadKey)?.paper
+
+    setSettings(settingsOf(paper?.draft ?? paper?.active ?? null))
+  }
+
   const done = {
     onSuccess: async () => {
       setTrouble(null)
+      setUnseen(null)
       // First, or it would stand before a page that could not be read anew.
       setAsking(null)
       // Read, and not taken from the answer: one that comes late would cover
@@ -213,7 +221,15 @@ export function LetterPaperSection({
     },
   }
 
-  const upload = useMutation({ mutationKey: paperWrite, mutationFn: uploadPaper, ...done })
+  const upload = useMutation({
+    mutationKey: paperWrite,
+    mutationFn: uploadPaper,
+    ...done,
+    onSuccess: async () => {
+      await done.onSuccess()
+      begin()
+    },
+  })
   const layout = useMutation({
     mutationKey: paperWrite,
     mutationFn: ({ paper, layout }: { paper: LetterPaperView; layout: LetterPaperLayout }) =>
@@ -223,15 +239,24 @@ export function LetterPaperSection({
       setUnread(true)
       await done.onSuccess()
       setUnread(false)
-      // Also where somebody has set back meanwhile what stood there before,
-      // which looks as if nothing had been read.
-      setEdit((before) => ({ ...before, typed: null }))
+      begin()
+    },
+    onError: async (error) => {
+      lost(error, settings)
+      await done.onError(error)
     },
   })
   const decide = useMutation({
     mutationKey: paperWrite,
     mutationFn: ({ what, paper }: Asked) => decidePaper(what, paper),
     ...done,
+    onSuccess: async (_, asked) => {
+      await done.onSuccess()
+
+      if (asked.shown) {
+        begin()
+      }
+    },
   })
   const preview = useMutation({
     mutationFn: ({
@@ -244,10 +269,10 @@ export function LetterPaperSection({
       layout: LetterPaperLayout
     }) => showInTab(tab, () => previewPaper(paper, layout), 'Vorschau Briefpapier.pdf'),
     onSuccess: () => {
-      setTrouble(null)
+      setUnseen(null)
     },
     onError: async (error) => {
-      setTrouble(saidWhy(error, 'Die Vorschau kam nicht an.'))
+      setUnseen(saidWhy(error, 'Die Vorschau kam nicht an.'))
       await readChanged(error)
     },
   })
@@ -305,9 +330,7 @@ export function LetterPaperSection({
               becomesDraft={draft === null}
               mayWrite={mayWrite}
               busy={busy}
-              onType={(next) => {
-                setEdit({ of: state, typed: next })
-              }}
+              onType={setSettings}
               onKeep={() => {
                 layout.mutate({ paper: shown, layout: onScreen.layout })
               }}
@@ -332,7 +355,7 @@ export function LetterPaperSection({
                     icon={Check}
                     disabled={busy || unkept}
                     onClick={() => {
-                      setAsking({ what: 'activate', paper: draft })
+                      setAsking({ what: 'activate', paper: draft, shown: true })
                     }}
                   >
                     Aktivieren
@@ -340,7 +363,7 @@ export function LetterPaperSection({
                   <Button
                     disabled={busy}
                     onClick={() => {
-                      setAsking({ what: 'discard', paper: draft })
+                      setAsking({ what: 'discard', paper: draft, shown: true })
                     }}
                   >
                     Entwurf verwerfen
@@ -369,7 +392,7 @@ export function LetterPaperSection({
                 <Button
                   disabled={busy}
                   onClick={() => {
-                    setAsking({ what: 'remove', paper: active })
+                    setAsking({ what: 'remove', paper: active, shown: draft === null })
                   }}
                 >
                   Briefpapier entfernen
@@ -417,11 +440,13 @@ export function LetterPaperSection({
         </div>
       </div>
 
-      {trouble ? (
-        <p role="alert" className="mt-3 text-body font-semibold text-conflict">
-          {trouble}
-        </p>
-      ) : null}
+      {[trouble, unseen].map((said, at) =>
+        said === null ? null : (
+          <p key={at} role="alert" className="mt-3 text-body font-semibold text-conflict">
+            {said}
+          </p>
+        ),
+      )}
     </Panel>
   )
 }
@@ -482,7 +507,7 @@ function LayoutForm({
 }) {
   const wrong = topProblem !== null || raiseProblem !== null
   const firstOnly = typed.pages === 'first'
-  // The answer to a change begins the settings anew, and what was typed while it
+  // A change begins the settings anew once it is read, and what was typed while it
   // was on its way would be gone without a word. The lengths are only read and
   // not disabled, so that the focus stays in the one whose Enter kept them.
   const fixed = !mayWrite || busy
