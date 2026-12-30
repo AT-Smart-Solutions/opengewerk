@@ -53,7 +53,7 @@ export type Answer =
  * of them the bank is not asked again, whatever else it says: one more wrong
  * try may lock the account for the owner as well.
  */
-const alwaysLock = new Set([9942, 9910, 9930, 9931, 3938])
+export const alwaysLock: ReadonlySet<number> = new Set([9942, 9910, 9930, 9931, 3938])
 
 /** The whole message refused, and the dialog broken off: at a login that may be the PIN. */
 const mayBeTheLogin = new Set([9000, 9800])

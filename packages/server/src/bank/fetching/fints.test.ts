@@ -237,6 +237,68 @@ describe('a bank that does not give what was asked for', () => {
     }
   })
 
+  it('may want it with any code there is for it, and for the question for the accounts', async () => {
+    for (const code of [3955, 3956, 3957]) {
+      for (const at of ['first', 'second', 'order'] as const) {
+        for (const named of [true, false]) {
+          expect([code, at, named, await ask({ wantsApproval: { at, named, code } })]).toEqual([
+            code,
+            at,
+            named,
+            { kind: 'approval' },
+          ])
+        }
+      }
+    }
+
+    // What the accounts add is not needed: with the segment the library goes on without it.
+    expect(await ask({ wantsApproval: { at: 'accounts', named: true } })).toMatchObject({
+      kind: 'documents',
+    })
+    expect(await ask({ wantsApproval: { at: 'accounts', named: false } })).toEqual({
+      kind: 'approval',
+    })
+  })
+
+  it('may know no CAMT at all, whatever it says of the account', async () => {
+    const asked = bank.segments.length
+
+    expect(await ask({ camtAnywhere: false })).toEqual({ kind: 'no_camt' })
+    expect(bank.segments.slice(asked).filter((id) => /^HK[CK]AZ$/.test(id))).toEqual([])
+    expect(logins()).toBe(1)
+  })
+
+  it('may break off between two parts, and then there is none of them', async () => {
+    const two = { documents: [[paid], [fee]], parts: 2 }
+
+    expect(await ask({ ...two, maintenanceAt: 'next' })).toEqual({ kind: 'unreachable' })
+    bank.play({ maintenanceAt: null })
+    expect(await ask({ ...two, refuses: { at: 'next', codes: [9210] } })).toMatchObject({
+      kind: 'refused',
+      lock: false,
+    })
+    expect(await ask({ ...two, refuses: { at: 'next', codes: [9942] } })).toMatchObject({
+      kind: 'refused',
+      lock: true,
+    })
+    bank.play({ refuses: null })
+    expect(await ask({ ...two, wantsApproval: { at: 'next', named: true } })).toEqual({
+      kind: 'approval',
+    })
+  })
+
+  it('may answer with nothing at all, or be nowhere', async () => {
+    for (const at of ['first', 'second', 'order'] as const) {
+      expect([at, await ask({ emptyAt: at })]).toEqual([at, { kind: 'unreachable' }])
+    }
+
+    // A port that was free a moment ago. The first ports Node refuses by itself.
+    const gone = await startPracticeBank({ pin })
+
+    await gone.stop()
+    expect(await ask({ emptyAt: null }, { url: gone.address })).toEqual({ kind: 'unreachable' })
+  })
+
   it('may offer no CAMT for the account, and is not asked for anything else then', async () => {
     const asked = bank.segments.length
 

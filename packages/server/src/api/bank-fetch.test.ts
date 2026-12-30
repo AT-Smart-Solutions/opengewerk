@@ -23,7 +23,7 @@ import type { Pool } from 'pg'
 import request from 'supertest'
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 
-import { keepBankPin } from '../bank/fetching/access.js'
+import { type FetchFailure, keepBankPin } from '../bank/fetching/access.js'
 import { BankFetches, type BankFetching, type FetchingView } from '../bank/fetching/fetch.js'
 import { type CamtEntry, camtStatement } from '../bank/test-camt.js'
 import { applicationDatabaseUrl, connect, resetToMigrated } from '../database/test-database.js'
@@ -395,7 +395,7 @@ describe('what a bank sent', () => {
 
   it('brings nothing at all where one of its documents cannot be read', async () => {
     expect(await fetched({ nonsense: '<html>Wartung</html>' })).toMatchObject({
-      failure: 'failed',
+      failure: 'unreadable',
       last: null,
     })
     expect(await transactions()).toEqual([])
@@ -404,7 +404,7 @@ describe('what a bank sent', () => {
 
   it('brings nothing where it is about another account', async () => {
     expect(await fetched({ documentIban: 'DE89370400440532013000' })).toMatchObject({
-      failure: 'failed',
+      failure: 'unreadable',
     })
     expect(await statements()).toEqual([])
   })
@@ -735,7 +735,7 @@ describe('a PIN the bank refused', () => {
 
     expect(await fetched({ instead: { at: 'first', status: 200, segments } })).toMatchObject({
       locked: true,
-      failure: 'failed',
+      failure: 'unreadable',
     })
     await fetched({}, 409)
     expect(bank.logins - before).toBe(1)
@@ -836,26 +836,46 @@ describe('a PIN the bank refused', () => {
 })
 
 describe('a fetch that brings nothing', () => {
-  const usualFailure = { running: false, locked: false, failure: 'failed', last: null }
+  const ended = (failure: FetchFailure) => ({ running: false, locked: false, failure, last: null })
 
   it('does not lock where the bank does not answer', async () => {
     limits.messageMs = 200
 
-    expect(await fetched({ silentAt: 'first' })).toMatchObject(usualFailure)
+    expect(await fetched({ silentAt: 'first' })).toMatchObject(ended('unreachable'))
     limits.messageMs = usual.messageMs
     expect(await fetched({ silentAt: null })).toMatchObject({ failure: null, last: { added: 5 } })
   })
 
-  it.each<[string, Partial<Play>]>([
-    ['is down for maintenance', { instead: { at: 'first', status: 503, segments: [] } }],
-    ['shows a page of the web instead', { maintenanceAt: 'first' }],
-    ['breaks down at the second login', { instead: { at: 'second', status: 500, segments: [] } }],
-    ['wants an approval at the first login', { wantsApproval: { at: 'first', named: true } }],
-    ['wants an approval at the second login', { wantsApproval: { at: 'second', named: true } }],
-    ['wants an approval for the order', { wantsApproval: { at: 'order', named: false } }],
-    ['has no CAMT for the account', { camt: false }],
-  ])('does no harm and does not lock where the bank %s', async (_, play) => {
-    expect(await fetched(play)).toMatchObject(usualFailure)
+  it.each<[string, Partial<Play>, FetchFailure]>([
+    [
+      'is down for maintenance',
+      { instead: { at: 'first', status: 503, segments: [] } },
+      'unreachable',
+    ],
+    ['shows a page of the web instead', { maintenanceAt: 'first' }, 'unreachable'],
+    [
+      'breaks down at the second login',
+      { instead: { at: 'second', status: 500, segments: [] } },
+      'unreachable',
+    ],
+    [
+      'wants an approval at the first login',
+      { wantsApproval: { at: 'first', named: true } },
+      'approval',
+    ],
+    [
+      'wants an approval at the second login',
+      { wantsApproval: { at: 'second', named: true } },
+      'approval',
+    ],
+    [
+      'wants an approval for the order',
+      { wantsApproval: { at: 'order', named: false } },
+      'approval',
+    ],
+    ['has no CAMT for the account', { camt: false }, 'no_camt'],
+  ])('does no harm and does not lock where the bank %s', async (_, play, failure) => {
+    expect(await fetched(play)).toMatchObject(ended(failure))
     expect(await transactions()).toEqual([])
     // And with the same PIN somebody may try once more.
     expect(await fetched({ ...plainPlay, documents: [five()] })).toMatchObject({
@@ -867,7 +887,7 @@ describe('a fetch that brings nothing', () => {
   it('is one with more documents at once than can be told apart', async () => {
     const documents = Array.from({ length: 120 }, (_, index) => [paid({ cents: 100 + index })])
 
-    expect(await fetched({ documents })).toMatchObject(usualFailure)
+    expect(await fetched({ documents })).toMatchObject(ended('unreadable'))
     expect(await transactions()).toEqual([])
     expect(await fetched({ documents, parts: 2, ignoresFrom: false })).toMatchObject({
       last: { added: 120 },
@@ -884,7 +904,7 @@ describe('a fetch that brings nothing', () => {
   it('leaves what is there, and what the last success said', async () => {
     await fetched()
     expect(await fetched({ maintenanceAt: 'order' })).toMatchObject({
-      failure: 'failed',
+      failure: 'unreachable',
       last: { added: 5 },
     })
     expect(await transactions()).toHaveLength(5)
@@ -895,7 +915,7 @@ describe('a fetch that brings nothing', () => {
       throw new Error('Nobody thought of this.')
     }
 
-    expect(await fetched()).toMatchObject(usualFailure)
+    expect(await fetched()).toMatchObject(ended('failed'))
     whileScanning = () => Promise.resolve()
     expect(await fetched()).toMatchObject({ failure: null })
   })
@@ -992,6 +1012,381 @@ describe('the end of the server', () => {
     await fetches.beforeApplicationShutdown()
     silent.release()
     await fetches.settled()
+  })
+})
+
+describe('how a fetch ended, as the page is told', () => {
+  const nonsense = [{ id: 'HIBPA', version: 3, content: 'x' }]
+  const other = 'DE89370400440532013000'
+  const inParts = () => ({ documents: five().map((entry) => [entry]), parts: 2 })
+  /** What the bank does, how that ends, whether it locks, and with what a click is answered then. */
+  const ends: readonly [string, () => Partial<Play>, FetchFailure | null, RegExp | null][] = [
+    ['says nothing', () => ({ silentAt: 'first' }), 'unreachable', null],
+    [
+      'breaks down',
+      () => ({ instead: { at: 'order', status: 500, segments: [] } }),
+      'unreachable',
+      null,
+    ],
+    ['shows a page of the web', () => ({ maintenanceAt: 'second' }), 'unreachable', null],
+    ['sends nothing', () => ({ emptyAt: 'first' }), 'unreachable', null],
+    ['has no CAMT for the account', () => ({ camt: false }), 'no_camt', null],
+    ['has no CAMT at all', () => ({ camtAnywhere: false }), 'no_camt', null],
+    [
+      'wants an approval',
+      () => ({ wantsApproval: { at: 'first', named: true } }),
+      'approval',
+      null,
+    ],
+    ['wants one with 9075', () => ({ refuses: { at: 'first', codes: [9075] } }), 'approval', null],
+    [
+      'wants one for the accounts',
+      () => ({ wantsApproval: { at: 'accounts', named: false } }),
+      'approval',
+      null,
+    ],
+    [
+      'refuses the PIN',
+      () => ({ refuses: { at: 'first', codes: [9800, 9942] } }),
+      'refused',
+      /abgelehnt/,
+    ],
+    [
+      'refuses the PIN with an approval beside it',
+      () => ({ refuses: { at: 'first', codes: [9075, 9942] } }),
+      'refused',
+      /abgelehnt/,
+    ],
+    [
+      'refuses the PIN with the order',
+      () => ({ refuses: { at: 'order', codes: [9800, 9942] } }),
+      'refused',
+      /abgelehnt/,
+    ],
+    [
+      'refuses the PIN with the accounts',
+      () => ({ refuses: { at: 'accounts', codes: [9942] } }),
+      'refused',
+      /abgelehnt/,
+    ],
+    ['refuses the order', () => ({ refuses: { at: 'order', codes: [9210] } }), 'refused', null],
+    [
+      'refuses a part of the message',
+      () => ({ refuses: { at: 'order', codes: [9050] } }),
+      'refused',
+      null,
+    ],
+    [
+      'refuses the whole order',
+      () => ({ refuses: { at: 'order', codes: [9800] } }),
+      'failed',
+      /unklar/,
+    ],
+    [
+      'refuses the whole message with the order',
+      () => ({ refuses: { at: 'order', codes: [9000] } }),
+      'failed',
+      /unklar/,
+    ],
+    [
+      'refuses the second login as a whole',
+      () => ({ refuses: { at: 'second', codes: [9800] } }),
+      'refused',
+      /abgelehnt/,
+    ],
+    [
+      'answers the order with nonsense',
+      () => ({ instead: { at: 'order', status: 200, segments: nonsense } }),
+      'unreadable',
+      null,
+    ],
+    ['sends a document that is none', () => ({ nonsense: '<html></html>' }), 'unreadable', null],
+    ['sends one about another account', () => ({ documentIban: other }), 'unreadable', null],
+    [
+      'answers a login with nonsense',
+      () => ({ instead: { at: 'first', status: 200, segments: nonsense } }),
+      'unreadable',
+      /unklar/,
+    ],
+    [
+      'breaks off the answer to a login',
+      () => ({ instead: { at: 'second', status: 200, segments: nonsense, cut: true } }),
+      'unreadable',
+      /unklar/,
+    ],
+    ['has another account', () => ({ accountIban: other }), 'no_account', null],
+    [
+      'is gone for the second part',
+      () => ({ ...inParts(), maintenanceAt: 'next' }),
+      'unreachable',
+      null,
+    ],
+    [
+      'refuses the second part',
+      () => ({ ...inParts(), refuses: { at: 'next', codes: [9210] } }),
+      'refused',
+      null,
+    ],
+    [
+      'refuses the PIN with the second part',
+      () => ({ ...inParts(), refuses: { at: 'next', codes: [9942] } }),
+      'refused',
+      /abgelehnt/,
+    ],
+    [
+      'refuses the whole second part',
+      () => ({ ...inParts(), refuses: { at: 'next', codes: [9800] } }),
+      'failed',
+      /unklar/,
+    ],
+    [
+      'wants an approval for the second part',
+      () => ({ ...inParts(), wantsApproval: { at: 'next', named: true } }),
+      'approval',
+      null,
+    ],
+    [
+      'sends nonsense as the second part',
+      () => ({ ...inParts(), instead: { at: 'next', status: 200, segments: nonsense } }),
+      'unreadable',
+      null,
+    ],
+    // What the accounts add is not needed.
+    [
+      'wants an approval it names for the accounts',
+      () => ({ wantsApproval: { at: 'accounts', named: true } }),
+      null,
+      null,
+    ],
+    ['says nothing of the accounts', () => ({ silentAt: 'accounts' }), null, null],
+    ['refuses the accounts', () => ({ refuses: { at: 'accounts', codes: [9800] } }), null, null],
+  ]
+
+  /** Everything a business has of its bank, row for row. */
+  const rows = async () =>
+    (
+      await admin.query<{ row: unknown }>(
+        `select to_jsonb(t) as row from bank_transactions t union all
+         select to_jsonb(s) from bank_statements s union all select to_jsonb(l) from bank_links l union all
+         select to_jsonb(e) from journal_entries e union all select to_jsonb(a) from bank_accounts a`,
+      )
+    ).rows
+      .map((each) => JSON.stringify(each.row))
+      .sort()
+
+  it.each(ends)(
+    'is told where the bank %s, and nothing has changed',
+    async (_, play, failure, lock) => {
+      await fetched()
+      await admin.query(
+        "update bank_transactions set ignored = true where purpose like '%Kontoführung%'",
+      )
+
+      const before = await rows()
+
+      expect(before.length).toBeGreaterThan(6)
+      fetches.now = () => new Date(atNoon.getTime() + 60_000)
+      limits.messageMs = 300
+
+      const view = await fetched(play())
+
+      expect(view).toEqual({
+        running: false,
+        locked: lock !== null,
+        last: failure === null ? expect.anything() : { at: atNoon.toISOString(), added: 5 },
+        failure,
+        balanceDiffers: false,
+      })
+
+      if (failure !== null) {
+        expect(await rows()).toEqual(before)
+      }
+
+      if (lock !== null) {
+        const logins = bank.logins
+
+        bank.play({ ...plainPlay, documents: [five()] })
+
+        for (let again = 0; again < 3; again += 1) {
+          const answer = await request(app.getHttpServer())
+            .post('/bank/fetch')
+            .set('x-test-identity', owner)
+            .expect(409)
+
+          expect((answer.body as { message: string }).message).toMatch(lock)
+          expect((answer.body as { message: string }).message).toMatch(
+            /Bitte lies solange einen Kontoauszug ein\.$/,
+          )
+        }
+
+        expect(bank.logins).toBe(logins)
+      }
+    },
+  )
+
+  it('is told the same by a server started since', async () => {
+    await fetched({ wantsApproval: { at: 'first', named: true } })
+
+    const built = await Test.createTestingModule({
+      imports: [
+        ApiModule.create(database, identities, {
+          files: new FileStore(storageRoot),
+          secrets: key,
+          bankFetching: fetching,
+        }),
+      ],
+    }).compile()
+    const again = built.createNestApplication()
+
+    await again.init()
+
+    try {
+      const { body } = await request(again.getHttpServer())
+        .get('/bank')
+        .set('x-test-identity', owner)
+        .expect(200)
+
+      expect((body as Page).fetching).toMatchObject({ failure: 'approval', locked: false })
+    } finally {
+      await again.close()
+    }
+  })
+
+  // Known until step 1c: whether the bank refused the PIN nobody knows, and it goes out again.
+  // Turn this around before any bank but the practice bank is asked, see `an installation` in
+  // `bank-fetch-access.test.ts`.
+  it('signs in again with each click where no answer came', async () => {
+    limits.messageMs = 200
+
+    for (const play of [
+      { silentAt: 'first' },
+      { silentAt: null, maintenanceAt: 'first' },
+    ] as const) {
+      const before = bank.logins
+
+      for (let again = 0; again < 3; again += 1) {
+        expect(await fetched(play)).toMatchObject({ locked: false, failure: 'unreachable' })
+      }
+
+      expect(bank.logins - before).toBe(3)
+    }
+  })
+})
+
+describe('a click while another fetch waits for the transactions', () => {
+  it('asks the bank nothing, and is told that one runs', async () => {
+    const { reached, release } = bank.hold('order')
+
+    expect(await click()).toBe(202)
+    await reached
+
+    const before = bank.logins
+    const second = await request(app.getHttpServer())
+      .post('/bank/fetch')
+      .set('x-test-identity', owner)
+
+    expect([second.status, second.body]).toEqual([
+      409,
+      expect.objectContaining({ message: 'Es läuft schon ein Abruf.' }),
+    ])
+    expect(await state()).toMatchObject({ running: true, locked: false })
+    release()
+    await fetches.settled()
+    expect(bank.logins).toBe(before)
+    expect((await state()).last?.added).toBe(5)
+  })
+})
+
+describe('a fetch nobody wrote the end of', () => {
+  const later = new Date(atNoon.getTime() + 60 * 60_000)
+  /** Lets the database take no change of an access, as long as something is done. */
+  const without = async (work: () => Promise<void>) => {
+    await admin.query(
+      `create function gone() returns trigger language plpgsql as
+         $$ begin raise exception 'gone for a moment'; end $$;
+       create trigger gone before update on bank_accesses for each row execute function gone()`,
+    )
+
+    try {
+      await work()
+    } finally {
+      await admin.query('drop trigger gone on bank_accesses; drop function gone()')
+    }
+  }
+
+  it.each([null, 'refused', 'no_camt'] as const)(
+    'did not work, whatever the one before ended with (%s), and locks only with its login open',
+    async (before) => {
+      await change('last_failure = $1', before)
+
+      for (const open of [false, true]) {
+        await change("running_until = '2026-12-29T13:34:00Z', login_open = $1", open)
+        fetches.now = () => atNoon
+        expect(await state()).toMatchObject({ running: true, locked: false })
+        fetches.now = () => later
+        expect(await state()).toMatchObject({ running: false, locked: open, failure: 'failed' })
+      }
+
+      const answer = await request(app.getHttpServer())
+        .post('/bank/fetch')
+        .set('x-test-identity', owner)
+        .expect(409)
+
+      expect((answer.body as { message: string }).message).toMatch(/^Es ist unklar, /)
+    },
+  )
+
+  it('has not begun where the database is gone with the click', async () => {
+    const before = bank.logins
+
+    await without(async () => {
+      expect(await click()).toBe(500)
+    })
+    expect(bank.logins).toBe(before)
+    expect(await state()).toMatchObject({ running: false, locked: false, failure: null })
+    expect(await fetched()).toMatchObject({ last: { added: 5 } })
+  })
+
+  it.each(['first', 'second'] as const)(
+    'locks where the database is gone with the %s login open',
+    async (at) => {
+      const { reached, release } = bank.hold(at)
+
+      expect(await click()).toBe(202)
+      await reached
+      await without(async () => {
+        release()
+        await fetches.settled()
+      })
+      fetches.now = () => later
+      expect(await state()).toMatchObject({ running: false, locked: true, failure: 'failed' })
+
+      const before = bank.logins
+
+      for (let again = 0; again < 3; again += 1) {
+        expect(await click()).toBe(409)
+      }
+
+      expect(bank.logins).toBe(before)
+      expect(await transactions()).toEqual([])
+    },
+  )
+
+  it('does not lock where the login was taken before, and brings nothing', async () => {
+    const { reached, release } = bank.hold('order')
+
+    expect(await click()).toBe(202)
+    await reached
+    await without(async () => {
+      release()
+      await fetches.settled()
+    })
+    expect(await state()).toMatchObject({ running: true })
+    fetches.now = () => later
+    expect(await state()).toMatchObject({ running: false, locked: false, failure: 'failed' })
+    expect(await transactions()).toEqual([])
+    expect(await statements()).toEqual([])
+    expect(await fetched()).toMatchObject({ failure: null, last: { added: 5 } })
   })
 })
 

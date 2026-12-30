@@ -32,7 +32,7 @@ import {
   createAuthentication,
   SessionIdentitySource,
 } from '../authentication/access.js'
-import { keepBankPin } from '../bank/fetching/access.js'
+import { type FetchFailure, keepBankPin } from '../bank/fetching/access.js'
 import { bankAddressProblem } from '../bank/fetching/address.js'
 import { BankFetches, type BankFetching } from '../bank/fetching/fetch.js'
 import {
@@ -41,7 +41,7 @@ import {
   resetToMigrated,
   shipRoles,
 } from '../database/test-database.js'
-import { practiceBankCode } from '../preview/practice-bank/messages.js'
+import { escaped, practiceBankCode } from '../preview/practice-bank/messages.js'
 import {
   plainPlay,
   type Play,
@@ -274,6 +274,29 @@ describe('who may fetch, with the sign in of an installation', () => {
     expect(contacts()).toBe(2)
   })
 
+  it('is whoever may read a statement in, and nobody else: what to do now is told to both', async () => {
+    for (const person of ['office', 'bookkeeping', 'adviser'] as const) {
+      const cookies = await atWork(person)
+      const fetched = await post('/bank/fetch', cookies)
+
+      await app.get(BankFetches).settled()
+
+      const readIn = await http()
+        .post('/bank/statements')
+        .set('cookie', cookies)
+        .set('origin', origin)
+        .set('content-type', 'application/octet-stream')
+        .set('x-file-name', 'auszug.xml')
+        .send(Buffer.from('kein Auszug'))
+
+      expect([person, fetched.status === 403, readIn.status === 403]).toEqual([
+        person,
+        person !== 'bookkeeping',
+        person !== 'bookkeeping',
+      ])
+    }
+  })
+
   it('is the bookkeeping, with its second factor', async () => {
     await post('/bank/fetch', await atWork('bookkeeping')).expect(202)
     await app.get(BankFetches).settled()
@@ -300,6 +323,8 @@ describe('an installation', () => {
     expect(contacts()).toBe(0)
   })
 
+  // Before `main.ts` hands it in, `signs in again with each click where no answer came` in
+  // `bank-fetch.test.ts` has to be turned around: a real bank may lock the account over it.
   it('hands in nothing that would switch it on', () => {
     const source = (file: string) => readFileSync(new URL(file, import.meta.url), 'utf8')
 
@@ -324,6 +349,55 @@ describe('an installation', () => {
       await application.get(BankFetches).settled()
     })
     expect(contacts()).toBe(0)
+  })
+})
+
+describe('a bank that is not on this machine', () => {
+  it('is not asked, whatever the rule says that is handed in', async () => {
+    const lenient = { ...practising, addressProblem: () => null }
+
+    await having({ bankFetching: lenient }, async (application) => {
+      const click = () =>
+        request(application.getHttpServer()).post('/bank/fetch').set('x-test-identity', owner)
+
+      const gone = await startPracticeBank({ pin })
+      const nobody = new URL(gone.address).port
+
+      await gone.stop()
+
+      // Names that exist nowhere: also without the rule nothing would reach anybody.
+      for (const url of [
+        'https://bank.invalid/',
+        'http://127.0.0.1.bank.invalid/',
+        'http://127.0.0.1@bank.invalid/',
+        'http://localhost.invalid:55642/',
+        'keine Adresse',
+        // This machine by its other names, at a port nobody listens on, and one kept for examples.
+        `http://127.0.0.2:${nobody}/`,
+        `http://[::1]:${nobody}/`,
+        `http://localhost:${nobody}/`,
+        `http://0.0.0.0:${nobody}/`,
+        `http://192.0.2.1:${nobody}/`,
+      ]) {
+        await admin.query('update bank_accesses set url = $1', [url])
+
+        const answer = await click()
+
+        expect([url, answer.status, answer.body]).toEqual([
+          url,
+          422,
+          expect.objectContaining({ message: 'OpenGewerk ruft bisher nur von der Übungsbank ab.' }),
+        ])
+      }
+
+      expect(
+        (await admin.query('select running_until, login_open from bank_accesses')).rows,
+      ).toEqual([{ running_until: null, login_open: false }])
+      await admin.query('update bank_accesses set url = $1', [bank.address])
+      await click().expect(202)
+      await application.get(BankFetches).settled()
+    })
+    expect(contacts()).toBe(2)
   })
 })
 
@@ -368,18 +442,33 @@ describe('the PIN', () => {
     vi.restoreAllMocks()
   })
 
-  const everyFailure: readonly [string, Partial<Play>, 'refused' | 'failed'][] = [
+  const everyFailure: readonly [string, Partial<Play>, FetchFailure][] = [
     ['the PIN at the first login', { refuses: { at: 'first', codes: [9800, 9942] } }, 'refused'],
     ['the PIN at the second login', { refuses: { at: 'second', codes: [9800, 9942] } }, 'refused'],
     ['the question for the accounts', { refuses: { at: 'accounts', codes: [9931] } }, 'refused'],
     ['the order', { refuses: { at: 'order', codes: [9210] } }, 'refused'],
-    ['without an approval', { wantsApproval: { at: 'first', named: true } }, 'failed'],
-    ['without an approval it names', { wantsApproval: { at: 'order', named: false } }, 'failed'],
-    ['with no CAMT', { camt: false }, 'failed'],
-    ['with silence', { silentAt: 'second' }, 'failed'],
-    ['with a page of the web', { maintenanceAt: 'first' }, 'failed'],
-    ['with a document that is none', { nonsense: `<html>${pin}</html>` }, 'failed'],
-    ['with another account', { documentIban: 'DE89370400440532013000' }, 'failed'],
+    ['the whole message with the order', { refuses: { at: 'order', codes: [9800] } }, 'failed'],
+    ['without an approval', { wantsApproval: { at: 'first', named: true } }, 'approval'],
+    ['without an approval it names', { wantsApproval: { at: 'order', named: false } }, 'approval'],
+    ['with no CAMT', { camt: false }, 'no_camt'],
+    ['with no CAMT anywhere', { camtAnywhere: false }, 'no_camt'],
+    ['with an account nobody asked for', { accountIban: 'DE89370400440532013000' }, 'no_account'],
+    ['with silence', { silentAt: 'second' }, 'unreachable'],
+    ['with nothing', { emptyAt: 'second' }, 'unreachable'],
+    ['with a page of the web', { maintenanceAt: 'first' }, 'unreachable'],
+    [
+      'with a login nobody can read',
+      {
+        instead: {
+          at: 'first',
+          status: 200,
+          segments: [{ id: 'HIBPA', version: 3, content: escaped(pin) }],
+        },
+      },
+      'unreadable',
+    ],
+    ['with a document that is none', { nonsense: `<html>${pin}</html>` }, 'unreadable'],
+    ['with another account', { documentIban: 'DE89370400440532013000' }, 'unreadable'],
   ]
 
   it('is written nowhere, whatever the bank answers and even where it repeats the PIN', async () => {

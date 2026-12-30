@@ -35,6 +35,10 @@ export const isLocked = (access: BankAccessRow, now: Date): boolean =>
   access.lockedAt !== null ||
   (access.loginOpen && (access.runningUntil === null || access.runningUntil <= now))
 
+/** Whether the last fetch is over without anybody having written how: its server went away, or the database. */
+export const isUnfinished = (access: BankAccessRow, now: Date): boolean =>
+  access.runningUntil !== null && access.runningUntil <= now
+
 export async function readAccess(tx: TenantTransaction): Promise<BankAccessRow | null> {
   const [row] = await tx.select().from(bankAccesses).where(isNull(bankAccesses.deletedAt))
 

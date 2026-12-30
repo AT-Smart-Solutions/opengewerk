@@ -10,7 +10,14 @@ import {
   ServiceUnavailableException,
   UnprocessableEntityException,
 } from '@nestjs/common'
-import { type IsoDate, largestFileBytes, type TenantId } from '@opengewerk/domain'
+import {
+  type BankFetchNote,
+  bankFetchNote,
+  bankFetchSentences,
+  type IsoDate,
+  largestFileBytes,
+  type TenantId,
+} from '@opengewerk/domain'
 import {
   Database,
   fileRowFor,
@@ -33,13 +40,14 @@ import {
   type FetchFailure,
   finishRun,
   isLocked,
+  isUnfinished,
   keepRun,
   lockAccess,
   readAccess,
   type Run,
   type RunResult,
 } from './access.js'
-import { type Answer, askBank, messageWaitMs } from './fints.js'
+import { alwaysLock, type Answer, askBank, messageWaitMs } from './fints.js'
 import { fetchFrom } from './period.js'
 
 /**
@@ -79,12 +87,12 @@ const placeForDocumentMs = 360_000
 /** How the bank page is told that and how transactions are fetched. */
 export interface FetchingView {
   readonly running: boolean
-  /** The bank refused the login, and is not asked again until there is another PIN. */
+  /** The bank refused the login or may have, and is not asked again until there is another PIN. */
   readonly locked: boolean
   /** The last fetch that worked. */
   readonly last: { readonly at: string; readonly added: number } | null
   /** How the last one ended, where it brought nothing. */
-  readonly failure: 'refused' | 'failed' | null
+  readonly failure: FetchFailure | null
   readonly balanceDiffers: boolean
 }
 
@@ -103,7 +111,30 @@ class FetchFailed extends Error {
 /** The place went to another fetch, or its time is up: nothing may be written. */
 class PlaceLost extends Error {}
 
-const refused = 'Die Bank hat den Abruf abgelehnt. Deine Umsätze sind unverändert.'
+/** One of the sentences of a fetch, with what to do now. */
+const sentenceOf = (note: BankFetchNote): string => {
+  const { said, advice } = bankFetchSentences[note]
+
+  return advice === null ? said : `${said} ${advice}`
+}
+
+/**
+ * How the last fetch ended, for whoever is told. Of one nobody wrote the end
+ * of that is not known, and what stands there is about the one before it.
+ */
+const failureOf = (access: BankAccessRow, now: Date): FetchFailure | null =>
+  isUnfinished(access, now) ? 'failed' : access.lastFailure
+
+/**
+ * Why no bank is asked at an address, whatever the rule says that was handed
+ * in: until a login without an answer counts (#1461, step 1c), the same PIN
+ * goes out with every click, which costs nothing at the practice bank on this
+ * machine and may cost the account at a real one.
+ */
+const elsewhereProblem = (address: string): string | null =>
+  URL.canParse(address) && new URL(address).hostname === '127.0.0.1'
+    ? null
+    : 'OpenGewerk ruft bisher nur von der Übungsbank ab.'
 
 const clock = new Intl.DateTimeFormat('de-DE', {
   timeZone: 'Europe/Berlin',
@@ -176,12 +207,7 @@ export class BankFetches implements BeforeApplicationShutdown {
             access.lastSucceededAt === null
               ? null
               : { at: access.lastSucceededAt.toISOString(), added: access.lastAdded ?? 0 },
-          failure:
-            access.lastFailure === null
-              ? null
-              : access.lastFailure === 'refused'
-                ? 'refused'
-                : 'failed',
+          failure: failureOf(access, this.now()),
           balanceDiffers: access.lastBalanceDiffers ?? false,
         }
   }
@@ -211,7 +237,7 @@ export class BankFetches implements BeforeApplicationShutdown {
         throw new NotFoundException('Für diesen Betrieb ist kein Bankzugang eingerichtet.')
       }
 
-      const problem = this.fetching.addressProblem(access.url)
+      const problem = elsewhereProblem(access.url) ?? this.fetching.addressProblem(access.url)
 
       if (problem !== null) {
         throw new UnprocessableEntityException(problem)
@@ -228,7 +254,9 @@ export class BankFetches implements BeforeApplicationShutdown {
         const inTheWay = await readAccess(tx)
 
         throw new ConflictException(
-          inTheWay !== null && !isLocked(inTheWay, now) ? 'Es läuft schon ein Abruf.' : refused,
+          inTheWay !== null && isLocked(inTheWay, now)
+            ? sentenceOf(bankFetchNote(true, failureOf(inTheWay, now)) ?? 'locked_unclear')
+            : 'Es läuft schon ein Abruf.',
         )
       }
 
@@ -316,10 +344,15 @@ export class BankFetches implements BeforeApplicationShutdown {
     startedAt: Date,
   ): Promise<void> {
     let gap = false
+    // Whether the bank had taken the login, so that what it refuses then is the question.
+    let signedIn = false
     const today = todayInGermany(startedAt)
     const lastSuccess =
       access.lastSucceededAt === null ? null : todayInGermany(access.lastSucceededAt)
-    const answer = await this.asked(identity, access, place.run, pin, (maxDays) => {
+    const taken = () => {
+      signedIn = true
+    }
+    const answer = await this.asked(identity, access, place.run, pin, taken, (maxDays) => {
       const period = fetchFrom({ startDay: access.startDay, lastSuccess, today, maxDays })
 
       if (period === null) {
@@ -332,7 +365,10 @@ export class BankFetches implements BeforeApplicationShutdown {
     })
 
     if (answer.kind === 'refused') {
-      throw new FetchFailed('refused', answer.codes, answer.lock)
+      // Locked for a refusal that does not speak of the PIN: whether the login is good is not clear.
+      const unclear = answer.lock && signedIn && !answer.codes.some((code) => alwaysLock.has(code))
+
+      throw new FetchFailed(unclear ? 'failed' : 'refused', answer.codes, answer.lock)
     }
 
     if (answer.kind === 'unreadable') {
@@ -414,6 +450,7 @@ export class BankFetches implements BeforeApplicationShutdown {
     access: BankAccessRow,
     run: Run,
     pin: string,
+    taken: () => void,
     from: (maxDays: number | null) => IsoDate,
   ): Promise<Answer> {
     const { bankMs, messageMs } = this.limits
@@ -431,6 +468,8 @@ export class BankFetches implements BeforeApplicationShutdown {
       performance.now() + bankMs,
       messageMs,
       async () => {
+        taken()
+
         try {
           await this.database.forTenant(identity, (tx) => closeLogin(tx, run))
         } catch {

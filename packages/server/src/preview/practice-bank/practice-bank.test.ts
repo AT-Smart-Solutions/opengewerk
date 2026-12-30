@@ -11,6 +11,7 @@ import { type CamtEntry, camtStatement } from '../../bank/test-camt.js'
 import {
   type Play,
   type PracticeBank,
+  practiceCases,
   practiceIban,
   practiceLogin,
   startPracticeBank,
@@ -172,6 +173,51 @@ describe('the practice bank', () => {
 
     expect(answer.status).toBe(204)
     expect((await fetched({})).answer.rawDocuments).toHaveLength(1)
+  })
+
+  it('plays a fault from outside by its name, and keeps the transactions it has', async () => {
+    const choose = async (wanted: unknown) =>
+      (
+        await fetch(new URL('/practice/case', bank.address), {
+          method: 'PUT',
+          body: JSON.stringify(wanted),
+        })
+      ).status
+
+    bank.play({ documents: [[paid]] })
+    expect(Object.keys(practiceCases)).toEqual([
+      'fine',
+      'slow',
+      'silent',
+      'maintenance',
+      'approval',
+      'refused_order',
+      'unreadable',
+      'no_account',
+      'no_camt',
+      'refused_pin',
+      'unreadable_login',
+    ])
+    expect(await choose('refused_pin')).toBe(204)
+    expect(await posted("HKIDN:3:2+280:12030000+u+0+1'HKSYN:4:3+0'")).toContain('9942')
+    expect(await choose('no_camt')).toBe(204)
+    expect((await fetched({})).config.isTransactionSupported('HKCAZ')).toBe(true)
+    // Each begins from a bank without a fault: nothing of the one before is left.
+    expect(await choose('fine')).toBe(204)
+    expect((await fetched({})).answer.rawDocuments).toHaveLength(1)
+
+    for (const wanted of ['toString', 'refused', '', 7, null, { silentAt: 'first' }]) {
+      expect([wanted, await choose(wanted)]).toEqual([wanted, 400])
+    }
+
+    expect((await fetched({})).answer.rawDocuments).toHaveLength(1)
+  })
+
+  it('may take its time over the transactions, and ends all the same', async () => {
+    const before = performance.now()
+
+    expect((await fetched({ documents: [[paid]], waitsMs: 300 })).answer.success).toBe(true)
+    expect(performance.now() - before).toBeGreaterThan(290)
   })
 
   it('refuses a segment it does not know, above all one that moves money', async () => {

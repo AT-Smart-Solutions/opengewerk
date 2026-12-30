@@ -72,6 +72,14 @@ PREVIEW_BANK_URL=http://127.0.0.1:55642/ pnpm run preview
 
 Mit `PREVIEW_BANK_URL` hat der Beispielbetrieb einen Zugang zur Übungsbank, und die Seite „Bank“ zeigt „Jetzt abrufen“. Die Vorschau fragt genau diese Adresse und keine andere. Ohne die Variable sieht die Seite aus wie in einer Installation, in der es den Abruf noch nicht gibt.
 
+Wie die Seite aussieht, wenn ein Abruf nichts bringt, zeigt die Übungsbank auf Zuruf:
+
+```bash
+curl -X PUT --data '"approval"' http://127.0.0.1:55642/practice/case
+```
+
+Die Namen sind `fine`, `slow`, `silent`, `maintenance`, `approval`, `refused_order`, `unreadable`, `no_account`, `no_camt`, `refused_pin` und `unreadable_login`. Nach den letzten drei bleibt der Knopf aus, auch mit `fine`; dann hilft nur ein neuer Start der Vorschau. Die Sätze stehen an einer Stelle, in `packages/domain/src/model/bank-fetching.ts`.
+
 Wer dabei an der Oberfläche baut, lässt die Vorschau laufen und startet daneben `pnpm --filter @opengewerk/web run dev`; Vite reicht die API an Port 23700 weiter. Ein PDF entsteht, wenn `RENDERER_URL` und `RENDERER_TOKEN` gesetzt sind, wie bei einer Instanz. Die Anmeldung selbst deckt die Vorschau nicht ab, die prüfen die Tests der Anmeldebildschirme.
 
 ## Datenbank

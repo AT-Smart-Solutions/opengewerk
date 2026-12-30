@@ -1,5 +1,9 @@
 import {
   addDays,
+  bankFetchBarred,
+  type BankFetchNote,
+  bankFetchNote,
+  bankFetchSentences,
   type BankProposal,
   type BankRule,
   berlinDay,
@@ -23,10 +27,25 @@ import {
   PageHead,
   Screen,
 } from '@opengewerk/platform-web/office'
-import { accountTurn, RequestRefused, stillTurn } from '@opengewerk/platform-web/sync'
+import {
+  accountTurn,
+  isRefusedForGood,
+  RequestRefused,
+  stillTurn,
+} from '@opengewerk/platform-web/sync'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { Check, Lock, Plus, RefreshCw, TriangleAlert } from 'lucide-react'
-import { type FormEvent, useRef, useState } from 'react'
+import {
+  Check,
+  Clock,
+  Info,
+  Lock,
+  type LucideIcon,
+  Plus,
+  RefreshCw,
+  Smartphone,
+  TriangleAlert,
+} from 'lucide-react'
+import { type ComponentProps, type FormEvent, useEffect, useId, useRef, useState } from 'react'
 
 import { clockOf } from '../../app/appointments.js'
 import { useMay } from '../../app/queries.js'
@@ -106,10 +125,41 @@ export function fetchedAt(at: string, now: IsoDate): string {
   return `${named}, ${clockOf(at)} Uhr`
 }
 
-/** When the bank was asked last and what came of it, for everybody who reads the page (#1461). */
-function Fetched({ fetching }: { readonly fetching: BankFetching }) {
+type NoteTone = NonNullable<ComponentProps<typeof NoteBox>['tone']>
+
+/** How each of `bankFetchSentences` looks, as the sketches of the page draw it. */
+const fetchLooks: Readonly<Record<BankFetchNote, readonly [NoteTone, LucideIcon]>> = {
+  running: ['neutral', Clock],
+  locked: ['conflict', Lock],
+  locked_unclear: ['conflict', Lock],
+  refused: ['waiting', TriangleAlert],
+  approval: ['waiting', Smartphone],
+  no_camt: ['waiting', Info],
+  no_account: ['waiting', TriangleAlert],
+  unreachable: ['waiting', TriangleAlert],
+  no_answer: ['waiting', TriangleAlert],
+  unreadable: ['waiting', TriangleAlert],
+  failed: ['waiting', TriangleAlert],
+}
+
+/**
+ * When the bank was asked last and what came of it, for everybody who reads
+ * the page (#1461). What to do now is told to whoever may do it.
+ */
+function Fetched({
+  fetching,
+  note,
+  noteId,
+  advised,
+}: {
+  readonly fetching: BankFetching
+  readonly note: BankFetchNote | null
+  readonly noteId: string
+  readonly advised: boolean
+}) {
   const { last, running } = fetching
-  const refused = fetching.locked || fetching.failure === 'refused'
+  const [tone, icon] = note === null ? [] : fetchLooks[note]
+  const sentences = note === null ? null : bankFetchSentences[note]
 
   return (
     <div aria-live="polite" className="flex flex-col gap-2.5">
@@ -123,15 +173,13 @@ function Fetched({ fetching }: { readonly fetching: BankFetching }) {
           </>
         )}
       </p>
-      {running ? null : refused ? (
-        <NoteBox tone="conflict" icon={Lock}>
-          Die Bank hat den Abruf abgelehnt. Deine Umsätze sind unverändert.
+      {sentences === null ? null : (
+        <NoteBox tone={tone} icon={icon}>
+          <span id={noteId}>
+            {[sentences.said, advised ? sentences.advice : null].filter(Boolean).join(' ')}
+          </span>
         </NoteBox>
-      ) : fetching.failure === 'failed' ? (
-        <NoteBox tone="waiting" icon={TriangleAlert}>
-          Der Abruf hat nicht geklappt. Deine Umsätze sind unverändert.
-        </NoteBox>
-      ) : null}
+      )}
       {running || !fetching.balanceDiffers ? null : (
         <NoteBox tone="waiting" icon={TriangleAlert}>
           Der Saldo der Bank passt nicht zu den Umsätzen. Vielleicht fehlt einer. Bitte vergleiche
@@ -141,6 +189,13 @@ function Fetched({ fetching }: { readonly fetching: BankFetching }) {
     </div>
   )
 }
+
+/**
+ * Longer than any fetch may take, which is twelve and a half minutes: two and
+ * a half at the bank and ten to check the documents. After that only what the
+ * server says counts.
+ */
+const ownFetchMs = 15 * 60_000
 
 export function BankScreen() {
   const mayRead = useMay('journal.read')
@@ -155,6 +210,16 @@ export function BankScreen() {
   const [reading, setReading] = useState(false)
   /** From the click until the page knows that it runs. */
   const [starting, setStarting] = useState(false)
+  /**
+   * The fetch this page began: for whom, and from when on the server knows of
+   * it. Whoever clicked is not told that somebody did, and until the server
+   * says that it is over it runs, also where the page cannot be read again.
+   */
+  const [own, setOwn] = useState<{
+    readonly turn: ReturnType<typeof accountTurn>
+    readonly since: number
+  } | null>(null)
+  const noteId = useId()
   const [notStarted, setNotStarted] = useState<string | null>(null)
   const [told, setTold] = useState<readonly string[]>([])
   /** What the server last refused, and at which transaction. */
@@ -167,12 +232,51 @@ export function BankScreen() {
     enabled: mayRead,
     // Payments, the journal and the cash book change it from many a screen: read afresh with each visit.
     staleTime: 0,
-    refetchInterval: (query) => (query.state.data?.fetching?.running === true ? 2000 : false),
+    // Not where nobody is signed in any more or the right is gone: asking again changes nothing.
+    refetchInterval: (query) =>
+      !isRefusedForGood(query.state.error) &&
+      (own !== null || query.state.data?.fetching?.running === true)
+        ? 2000
+        : false,
   })
   const view = mayRead && !missing(asked) ? asked.data : undefined
 
   const fetching = view?.fetching
-  const running = starting || fetching?.running === true
+  const running = starting || own !== null || fetching?.running === true
+
+  // Over once the server says so to a question asked after it took the click. What was known
+  // before says that none runs as well, and stays where the page cannot be read again.
+  if (
+    own !== null &&
+    (!stillTurn(own.turn) ||
+      (fetching !== undefined && !fetching.running && asked.dataUpdatedAt >= own.since))
+  ) {
+    setOwn(null)
+  }
+
+  // The button comes back whatever happens, a server that stays away or a clock that was set.
+  useEffect(() => {
+    if (own === null) {
+      return
+    }
+
+    const end = setTimeout(() => {
+      setOwn(null)
+    }, ownFetchMs)
+
+    return () => {
+      clearTimeout(end)
+    }
+  }, [own])
+
+  const note: BankFetchNote | null =
+    fetching === undefined
+      ? null
+      : running
+        ? starting || own !== null
+          ? null
+          : 'running'
+        : bankFetchNote(fetching.locked, fetching.failure)
 
   async function fetchNow() {
     const turn = accountTurn()
@@ -185,6 +289,9 @@ export function BankScreen() {
 
     try {
       await fetchFromBank()
+
+      // Of another tenant since, it is let go above.
+      setOwn({ turn, since: Date.now() })
     } catch (error) {
       // One that runs already or a bank that said no: the page says so by itself once it is read again.
       problem = error instanceof RequestRefused && error.status === 409 ? null : sentenceOf(error)
@@ -278,7 +385,8 @@ export function BankScreen() {
                 <Button
                   tone="primary"
                   icon={RefreshCw}
-                  disabled={running}
+                  disabled={running || bankFetchBarred(note)}
+                  aria-describedby={bankFetchBarred(note) ? noteId : undefined}
                   onClick={() => {
                     void fetchNow()
                   }}
@@ -300,7 +408,14 @@ export function BankScreen() {
           ) : null
         }
       />
-      {fetching === undefined ? null : <Fetched fetching={{ ...fetching, running }} />}
+      {fetching === undefined ? null : (
+        <Fetched
+          fetching={{ ...fetching, running }}
+          note={note}
+          noteId={noteId}
+          advised={mayWrite}
+        />
+      )}
       <Problem text={notStarted} />
       {mayWrite && view?.scanned === false ? (
         <p className="m-0 text-[13px] leading-[1.4] text-ink-muted">{uncheckedFiles}</p>

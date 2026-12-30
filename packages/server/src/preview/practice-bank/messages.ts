@@ -181,7 +181,12 @@ export const parametersVersion = 936
 const camt = 'urn:iso:std:iso:20022:tech:xsd:camt.052.001'
 
 /** What the bank says of itself, its orders and the ways to approve them. */
-export function bankParameters(to: number, maxDays: number): AnswerSegment[] {
+export function bankParameters(
+  to: number,
+  maxDays: number,
+  /** Whether it has transactions as CAMT for anybody. */
+  knowsCamt: boolean,
+): AnswerSegment[] {
   const of = (id: string, version: number, content: string): AnswerSegment => ({
     id,
     version,
@@ -191,11 +196,15 @@ export function bankParameters(to: number, maxDays: number): AnswerSegment[] {
 
   return [
     of('HIBPA', 3, `${String(parametersVersion)}+280:${practiceBankCode}+Übungsbank+1+1+300+1000`),
-    of(
-      'HICAZS',
-      1,
-      `1+1+1+${String(maxDays)}:N:N:${escaped(`${camt}.02`)}:${escaped(`${camt}.08`)}`,
-    ),
+    ...(knowsCamt
+      ? [
+          of(
+            'HICAZS',
+            1,
+            `1+1+1+${String(maxDays)}:N:N:${escaped(`${camt}.02`)}:${escaped(`${camt}.08`)}`,
+          ),
+        ]
+      : []),
     of('HIKAZS', 7, `1+1+1+${String(maxDays)}:J:N`),
     of('HISPAS', 1, '1+1+1+J:J:N:sepade?:xsd?:pain.001.001.09_GBIC_4.xsd'),
     of(
@@ -203,6 +212,6 @@ export function bankParameters(to: number, maxDays: number): AnswerSegment[] {
       7,
       '1+1+1+N:N:0:946:2:DECOUPLED:Decoupled::Freigabe per App:::TAN:2048:J:1:N:0:2:N:J:00:0:N:1:150:2:2:J:J',
     ),
-    of('HIPINS', 1, '1+1+0+5:20:6:Kennung::HKTAN:N:HKKAZ:J:HKSPA:N:HKCAZ:J'),
+    of('HIPINS', 1, `1+1+0+5:20:6:Kennung::HKTAN:N:HKKAZ:J:HKSPA:N${knowsCamt ? ':HKCAZ:J' : ''}`),
   ]
 }

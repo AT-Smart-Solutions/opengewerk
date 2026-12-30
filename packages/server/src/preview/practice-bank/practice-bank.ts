@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import type { AddressInfo } from 'node:net'
+import { setTimeout as waited } from 'node:timers/promises'
 
 import type { CamtEntry } from '../../bank/test-camt.js'
 import {
@@ -37,9 +38,10 @@ import { statementOf } from './statements.js'
 /**
  * Where in a fetch something happens: at the first login, which gets the
  * number of the system, at a question for the accounts, at the
- * second login, or at the question for the transactions.
+ * second login, at the question for the transactions, or at the question for
+ * the next part of them.
  */
-export type Moment = 'first' | 'accounts' | 'second' | 'order'
+export type Moment = 'first' | 'accounts' | 'second' | 'order' | 'next'
 
 export interface Play {
   /** The transactions, one list for each document. */
@@ -60,16 +62,28 @@ export interface Play {
   readonly maxDays: number
   /** Whether the account offers its transactions as CAMT, or as MT940 alone. */
   readonly camt: boolean
+  /** Whether the bank knows CAMT at all, whatever it says of the account. */
+  readonly camtAnywhere: boolean
+  /** The account the login has, where it is another than the one asked for. */
+  readonly accountIban: string | null
   /** Refuses with these codes, as it does with 9942 where the PIN is wrong. */
   readonly refuses: { readonly at: Moment; readonly codes: readonly number[] } | null
   /** Writes the PIN into the sentence of a refusal. */
   readonly repeatsPin: boolean
-  /** Asks for an approval, with the segment that belongs to it or without. */
-  readonly wantsApproval: { readonly at: Moment; readonly named: boolean } | null
+  /** Asks for an approval with a code, 30 unless told otherwise, with the segment that belongs to it or without. */
+  readonly wantsApproval: {
+    readonly at: Moment
+    readonly named: boolean
+    readonly code?: number
+  } | null
   /** Takes the message and never answers. */
   readonly silentAt: Moment | null
   /** Answers with a page of the web. */
   readonly maintenanceAt: Moment | null
+  /** Answers with nothing, as if that were fine. */
+  readonly emptyAt: Moment | null
+  /** How long it takes before it answers the question for the transactions. */
+  readonly waitsMs: number
   /** Answers with these segments instead, under any status, and on request breaks off halfway. */
   readonly instead: {
     readonly at: Moment
@@ -94,14 +108,42 @@ export const plainPlay: Play = {
   ignoresFrom: false,
   maxDays: 390,
   camt: true,
+  camtAnywhere: true,
+  accountIban: null,
   refuses: null,
   repeatsPin: false,
   wantsApproval: null,
   silentAt: null,
   maintenanceAt: null,
+  emptyAt: null,
+  waitsMs: 0,
   instead: null,
   bare: false,
   nonsense: null,
+}
+
+/**
+ * What can be chosen from outside to look at the page (#1461): one of these
+ * names and nothing else. Each begins from a bank without a fault.
+ */
+export const practiceCases: Readonly<Record<string, Partial<Play>>> = {
+  fine: {},
+  slow: { waitsMs: 20_000 },
+  silent: { silentAt: 'first' },
+  maintenance: { maintenanceAt: 'first' },
+  approval: { wantsApproval: { at: 'first', named: true } },
+  refused_order: { refuses: { at: 'order', codes: [9210] } },
+  unreadable: { nonsense: '<html><body>Kein Kontoauszug</body></html>' },
+  no_account: { accountIban: 'DE89370400440532013000' },
+  no_camt: { camt: false },
+  refused_pin: { refuses: { at: 'first', codes: [9800, 9942] } },
+  unreadable_login: {
+    instead: {
+      at: 'first',
+      status: 200,
+      segments: [{ id: 'HIBPA', version: 3, content: 'x' }],
+    },
+  },
 }
 
 export interface PracticeBank {
@@ -189,9 +231,9 @@ export async function startPracticeBank(options: {
           : 'Der Auftrag wurde abgelehnt.',
     }))
 
-  const wantsApproval = (to: number, named: boolean): AnswerSegment[] => [
+  const wantsApproval = (to: number, named: boolean, code = 30): AnswerSegment[] => [
     aboutMessage(fine),
-    aboutOrder(to, { code: 30, text: 'Auftrag empfangen, bitte freigeben.' }),
+    aboutOrder(to, { code, text: 'Auftrag empfangen, bitte freigeben.' }),
     ...(named
       ? [{ id: 'HITAN', version: 7, to, content: '4++UEBUNG-1+Bitte in der App freigeben.' }]
       : []),
@@ -208,7 +250,7 @@ export async function startPracticeBank(options: {
     const held = (index: number) =>
       message.orders.find((order) => order.id === 'HKVVB')?.elements[index]
     const account =
-      `202051::280:${practiceBankCode}+${practiceIban}+${escaped(message.user)}+1+EUR` +
+      `202051::280:${practiceBankCode}+${played.accountIban ?? practiceIban}+${escaped(message.user)}+1+EUR` +
       `+Elektro Nord GmbH++Girokonto++HKSPA:1+${played.camt ? 'HKCAZ:1' : 'HKKAZ:1'}`
 
     return [
@@ -220,7 +262,9 @@ export async function startPracticeBank(options: {
         { code: 901, text: 'PIN gültig.' },
         { code: 20, text: 'Anmeldung erfolgreich.' },
       ),
-      ...(held(0) === String(parametersVersion) ? [] : bankParameters(at('HKVVB'), played.maxDays)),
+      ...(held(0) === String(parametersVersion)
+        ? []
+        : bankParameters(at('HKVVB'), played.maxDays, played.camtAnywhere)),
       ...(synchronized === 0
         ? []
         : [
@@ -330,7 +374,9 @@ export async function startPracticeBank(options: {
   /** What the bank says to a message, or how it says nothing. */
   async function answer(
     text: string,
-  ): Promise<string | 'silence' | 'maintenance' | { text: string; status: number; cut: boolean }> {
+  ): Promise<
+    string | 'silence' | 'maintenance' | 'empty' | { text: string; status: number; cut: boolean }
+  > {
     const message = readMessage(text)
 
     if (message === null) {
@@ -398,7 +444,9 @@ export async function startPracticeBank(options: {
         : order?.id === 'HKSPA'
           ? 'accounts'
           : order?.id === 'HKCAZ'
-            ? 'order'
+            ? plain(order.elements[6]) === ''
+              ? 'order'
+              : 'next'
             : null
 
     if (moment !== null) {
@@ -410,12 +458,21 @@ export async function startPracticeBank(options: {
         await held.free
       }
 
+      if (moment === 'order' && played.waitsMs > 0) {
+        // Not what keeps the bank from ending.
+        await waited(played.waitsMs, undefined, { ref: false })
+      }
+
       if (played.silentAt === moment) {
         return 'silence'
       }
 
       if (played.maintenanceAt === moment) {
         return 'maintenance'
+      }
+
+      if (played.emptyAt === moment) {
+        return 'empty'
       }
 
       if (played.instead?.at === moment) {
@@ -443,7 +500,11 @@ export async function startPracticeBank(options: {
     if (moment !== null && played.wantsApproval?.at === moment) {
       return writeMessage(
         envelope,
-        wantsApproval((login ?? order)?.number ?? 0, played.wantsApproval.named),
+        wantsApproval(
+          (login ?? order)?.number ?? 0,
+          played.wantsApproval.named,
+          played.wantsApproval.code,
+        ),
       )
     }
 
@@ -466,7 +527,7 @@ export async function startPracticeBank(options: {
         id: 'HISPA',
         version: 1,
         to: order?.number ?? 0,
-        content: `J:${practiceIban}:UEBUNGDEXXX:202051::280:${practiceBankCode}`,
+        content: `J:${played.accountIban ?? practiceIban}:UEBUNGDEXXX:202051::280:${practiceBankCode}`,
       },
     ])
   }
@@ -484,6 +545,24 @@ export async function startPracticeBank(options: {
       return
     }
 
+    // Only here as well: which fault the page is looked at with.
+    if (request.method === 'PUT' && request.url === '/practice/case') {
+      const wanted: unknown = JSON.parse(body)
+
+      if (typeof wanted !== 'string' || !Object.hasOwn(practiceCases, wanted)) {
+        response.writeHead(400).end()
+
+        return
+      }
+
+      const { documents, noted } = played
+
+      played = { ...plainPlay, documents, noted, ...practiceCases[wanted] }
+      response.writeHead(204).end()
+
+      return
+    }
+
     if (request.method !== 'POST' || request.url !== '/') {
       response.writeHead(404).end()
 
@@ -493,6 +572,12 @@ export async function startPracticeBank(options: {
     const said = await answer(Buffer.from(body, 'base64').toString('latin1'))
 
     if (said === 'silence') {
+      return
+    }
+
+    if (said === 'empty') {
+      response.writeHead(200, { 'Content-Type': 'text/plain' }).end()
+
       return
     }
 

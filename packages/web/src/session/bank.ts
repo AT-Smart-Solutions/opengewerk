@@ -1,4 +1,11 @@
-import type { BankProposal, BankRule, CashOnTheWay, Chart, IsoDate } from '@opengewerk/domain'
+import type {
+  BankFetchFailure,
+  BankProposal,
+  BankRule,
+  CashOnTheWay,
+  Chart,
+  IsoDate,
+} from '@opengewerk/domain'
 import { request } from '@opengewerk/platform-web/sync'
 
 /** The bank account against the books (#333), as the server keeps it. */
@@ -32,12 +39,12 @@ export interface BankTransactionRow {
 /** How fetching from the bank stands (#1461), and how it went last. */
 export interface BankFetching {
   readonly running: boolean
-  /** The bank refused the login, and is not asked again until there is another PIN. */
+  /** The bank refused the login or may have, and is not asked again until there is another PIN. */
   readonly locked: boolean
   /** The last fetch that worked. */
   readonly last: { readonly at: string; readonly added: number } | null
   /** How the last one ended, where it brought nothing. */
-  readonly failure: 'refused' | 'failed' | null
+  readonly failure: BankFetchFailure | null
   readonly balanceDiffers: boolean
 }
 
