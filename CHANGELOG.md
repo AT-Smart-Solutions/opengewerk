@@ -7,6 +7,43 @@ die Versionsnummern folgen der [Semantischen Versionierung](https://semver.org/l
 
 ## [Unreleased]
 
+## [0.12.0] - 2026-12-30
+
+Mit der zwölften Fassung führt der Betrieb seine Bücher in OpenGewerk. E-Rechnungen von Lieferanten kommen unter
+„Eingangsrechnungen“ herein, werden geprüft, freigegeben und bezahlt (#337, #338). Das Kassenbuch hält jede Bewegung von
+Bargeld fest (#336), und unter „Bank“ liest das Büro den Kontoauszug ein und bucht jeden Umsatz auf Vorschlag (#333).
+Daraus rechnen die Umsatzsteuer-Voranmeldung (#342), die EÜR (#341) und die BWA (#343). Voranmeldung und EÜR sind eine
+Vorschau: Abgegeben wird in ELSTER, OpenGewerk schickt nichts an das Finanzamt. Die Steuerkanzlei bekommt einen
+eigenen Zugang, der nur liest und am Beleg nachfragt (#326).
+
+Unter „Lohnvorbereitung“ stehen Zuschläge, Auslöse und Verpflegung aus der Zeiterfassung (#347), und der Monat geht als
+Datei an DATEV LODAS, DATEV Lohn und Gehalt oder als Tabelle hinaus (#348). Ein Objekt kennt die Prüfpflichten
+seines Bundeslands (#1293), und Bildungsurlaub ist eine eigene Art der Abwesenheit (#1294). Der Basiszinssatz ab dem
+1. Januar 2027 ist eingetragen (#1219); ohne dieses Update lässt sich ab dann keine Mahnung mit Verzugszinsen
+festschreiben.
+
+Wer ein eigenes Briefpapier hat, druckt seine Belege jetzt darauf (#1411). Und was jemand anderes einträgt, etwa ein Foto
+vom Handy, erscheint auf einer offenen Seite von selbst (#1460).
+
+Für das Update:
+
+- Ein Virenscanner prüft jetzt jede Datei, bevor sie gespeichert wird (#340). Er startet mit, braucht rund 1 GB
+  Arbeitsspeicher und holt seine Signaturen aus dem Internet. Wer das nicht hat, setzt vor dem Start `SCANNER_REPLICAS=0` in
+  `docker/.env`. In den ersten Minuten lehnt OpenGewerk Dateien ab, bis er bereit ist; ein Gerät schickt sie von selbst noch einmal.
+- Wer seinen Proxy nach einer unserer Vorlagen eingerichtet hat, übernimmt eine Änderung von Hand, sonst weist er
+  Kontoauszüge und E-Rechnungen über 2 MB ab (#1385). Sie steht unter „Geändert“.
+- Wer die verschlüsselte Sicherung vor längerer Zeit eingerichtet hat, tauscht am besten den Schlüssel (#1404). Der alte
+  gilt weiter, hält aber einem künftigen Quantencomputer nicht stand. `start.sh` und die Einstellungen der Instanz sagen,
+  ob es dich betrifft, der Weg steht in `docs/betrieb.md`.
+- Wer seit 0.10.0 bei einem schweren Kabel das Formular „Metall“ gespeichert hat, sieht am Artikel nach, ob das Gewicht
+  noch stimmt (#1430). Ab 1.000 kg wurde daraus ein Tausendstel, und der Metallzuschlag war viel zu niedrig. Bestehende
+  Werte ändert das Update nicht.
+- Jeder Betrieb bekommt die Rollen „Buchhaltung“ und „Steuerberater“. Zugang dazu hat erst, wem der Inhaber sie gibt.
+- Die Migrationen 0186 bis 0212 laufen beim Start.
+
+Der Abschnitt „Sicherheit“ schließt Lücken beim Löschen von Kunden und Leads, beim Sperren eines Zugangs und bei der
+Sicherung. Welche Fassungen betroffen waren, steht in den Advisories.
+
 ### Hinzugefügt
 
 - Eigenes Briefpapier (#1411). Der Inhaber lädt unter „Einstellungen“, „Briefkopf“ eine A4-Seite als PNG oder JPEG hoch,
@@ -208,28 +245,26 @@ die Versionsnummern folgen der [Semantischen Versionierung](https://semver.org/l
   Seite zum Weitergeben, mit denselben Vergleichen und den Beträgen, die in keine Zeile gehören. Löhne und Abschreibungen zählen nur, wenn sie von Hand gebucht sind; die Seite und das PDF sagen
   es. Sehen können sie Inhaber und Buchhaltung.
 - Einnahmenüberschussrechnung aus der Buchhaltung und Buchungen von Hand (#341). Unter „EÜR“ steht der Gewinn eines
-  Jahres in den Zeilen und Kennzahlen der Anlage EÜR, zum Übertragen in ELSTER, als CSV und als PDF. Es zählt der Tag, an dem
-  Geld fließt: eine Rechnung im Jahr ihrer Zahlung, eine Eingangsrechnung mit dem Teil, der überwiesen ist.
+  Jahres in den Zeilen und Kennzahlen der Anlage EÜR, zum Übertragen in ELSTER, als CSV und als PDF. Es zählt der Tag,
+  an dem Geld fließt: eine Rechnung im Jahr ihrer Zahlung, eine Eingangsrechnung mit dem Teil, der überwiesen ist.
   Umsatzsteuer, die in den ersten zehn Tagen eines Jahres fällig ist und bezahlt wird, zählt zum Jahr davor. Nicht
   abziehbare Beträge stehen daneben und mindern den Gewinn nicht. Was keine Rechnung hat, bucht der Betrieb jetzt im
   Journal mit „Buchung erfassen“: Löhne, Versicherungen, die Umsatzsteuer an das Finanzamt und die Abschreibungen, die
   es bis zur Anlagenbuchhaltung nur so gibt. Auf Konten mit Umsatzsteuer, auf Kasse, Forderungen und Verbindlichkeiten
   geht keine Buchung von Hand, damit Voranmeldung, Kassenbuch und offene Posten stimmen. Eine solche Buchung lässt sich
-  stornieren. Die Migration 0199 lässt die neue Art der Buchung zu; ihre Rücknahme hält an, solange es eine gibt. Der
-  Kontenrahmen ordnet seine Konten dafür feiner: Abschreibungen, Fahrzeugkosten, Bewirtung, Reparaturen, EDV und
-  Bürobedarf haben je ihre Zeile, Erlöse zu 0 % stehen bei den umsatzsteuerfreien, und die Steuer auf einen Einkauf in
-  der EU zählt nicht mehr als Einnahme. Einschränkungen: Hinterlegt ist der Vordruck für 2026. Andere Zahlungen um den
-  Jahreswechsel, die sich regelmäßig wiederholen, ordnet OpenGewerk nicht um, Guthaben von Kunden stehen erst darin,
-  wenn sie einer Rechnung zugeordnet sind, dann aber an dem Tag, an dem das Geld kam, eine Buchung von Hand zählt an
-  ihrem Tag, auch wenn das Geld erst später fließt, und die private Nutzung eines Firmenwagens lässt sich noch nicht
-  buchen. Was eine Rechnungskorrektur dem Kunden gutschreibt, bleibt Einnahme, bis es zurückgezahlt ist, und Storniertes
-  zählt in keinem Jahr. Wie die Voranmeldung trägt die EÜR „Vorschau, nicht abgabefertig“. Zahlungen, die vor dem
-  Kontenrahmen eingegangen sind, stehen nicht im Journal, zählen hier aber mit; den Teil der Rechnung, den sie bezahlt
-  haben, trägt der erste Start nach dem Update nach, und bis dahin sagt es ein Hinweis. Material auf Lager und Anzahlungen
-  an Lieferanten zählen mit ihrer Zahlung, und eine Zahlung ohne passende Zeile steht unter „Ohne Zeile“, statt zu
-  fehlen; Gewinnabführung und Verlustübernahme erscheinen auch in der BWA (#1472). Umsatzsteuer, die in einer
-  Buchung gezahlt und erstattet wird, steht womöglich nur mit dem Unterschied da. Die Zuordnung der Konten ist damit gegen
-  Kontenrahmen und Anleitung geprüft (#1146).
+  stornieren. Die Migration 0199 lässt die neue Art der Buchung zu; ihre Rücknahme hält an, solange es eine gibt.
+  Einschränkungen: Hinterlegt ist der Vordruck für 2026. Andere Zahlungen um den Jahreswechsel, die sich regelmäßig
+  wiederholen, ordnet OpenGewerk nicht um, Guthaben von Kunden stehen erst darin, wenn sie einer Rechnung zugeordnet
+  sind, dann aber an dem Tag, an dem das Geld kam, eine Buchung von Hand zählt an ihrem Tag, auch wenn das Geld erst
+  später fließt, und die private Nutzung eines Firmenwagens lässt sich noch nicht buchen. Was eine Rechnungskorrektur
+  dem Kunden gutschreibt, bleibt Einnahme, bis es zurückgezahlt ist, und Storniertes zählt in keinem Jahr. Wie die
+  Voranmeldung trägt die EÜR „Vorschau, nicht abgabefertig“. Zahlungen, die vor dem Kontenrahmen eingegangen sind,
+  stehen nicht im Journal, zählen hier aber mit; den Teil der Rechnung, den sie bezahlt haben, trägt der erste Start
+  nach dem Update nach, und bis dahin sagt es ein Hinweis. Material auf Lager und Anzahlungen an Lieferanten zählen mit
+  ihrer Zahlung, und eine Zahlung ohne passende Zeile steht unter „Ohne Zeile“, statt zu fehlen; Gewinnabführung und
+  Verlustübernahme erscheinen auch in der BWA (#1472). Umsatzsteuer, die in einer Buchung gezahlt und erstattet wird,
+  steht womöglich nur mit dem Unterschied da. Die Zuordnung der Konten ist damit gegen Kontenrahmen und Anleitung
+  geprüft (#1146).
 - Umsatzsteuer-Voranmeldung aus dem Journal (#342). Bisher rechnete der Betrieb sie außerhalb von OpenGewerk, obwohl
   jede Steuer schon gebucht war. Unter „Umsatzsteuer“ stehen jetzt die Voranmeldungen eines Jahres mit dem Tag, bis zu
   dem sie abzugeben sind, und jede zeigt ihre Beträge so, wie der Vordruck des Finanzamts sie ordnet: Zeile, Kennzahl,
@@ -334,30 +369,27 @@ die Versionsnummern folgen der [Semantischen Versionierung](https://semver.org/l
   seiner Anlage oder seines Auftrags. Gespeichert wird der Anlass nicht, denn die Karte ist eine Information fürs
   Gespräch mit dem Kunden: Ob die Pflicht greift, entscheidet der Betrieb.
 - Bildungsurlaub als Art einer Abwesenheit (#1294). Neben Urlaub und Krankheit gibt es jetzt Bildungsurlaub in den
-  Ländern mit einem Gesetz; Bayern hat keines, Sachsen erst ab 2027 (#1297). Was gilt,
-  kommt aus dem Recht der Länder im Fundament: die Tage je Zeitraum, ob der Zeitraum ein oder zwei Jahre dauert und wo er
-  beginnt, die Wartezeit, wie lange vorher anzukündigen ist und bis wann das Büro ablehnen kann. Maßgeblich ist das Land,
-  in dem die Person arbeitet; vorgegeben ist das Land des Betriebs, und an den Abwesenheiten einer Person lässt sich ein
-  anderes einstellen. Beantragt wird wie Urlaub, auf der Baustelle mit der Wahl der Art. Wo das Gesetz eine Bewilligung
-  ohne Antwort kennt (nicht in Bremen, Hamburg, Mecklenburg-Vorpommern, Rheinland-Pfalz, Sachsen-Anhalt und
+  Ländern mit einem Gesetz; Bayern hat keines, Sachsen erst ab 2027 (#1297). Was gilt, kommt aus dem Recht der Länder im
+  Fundament: die Tage je Zeitraum, ob der Zeitraum ein oder zwei Jahre dauert und wo er beginnt, die Wartezeit, wie
+  lange vorher anzukündigen ist und bis wann das Büro ablehnen kann. Maßgeblich ist das Land, in dem die Person
+  arbeitet; vorgegeben ist das Land des Betriebs, und an den Abwesenheiten einer Person lässt sich ein anderes
+  einstellen. Beantragt wird wie Urlaub, auf der Baustelle mit der Wahl der Art. Wo das Gesetz eine Bewilligung ohne
+  Antwort kennt (nicht in Bremen, Hamburg, Mecklenburg-Vorpommern, Rheinland-Pfalz, Sachsen-Anhalt und
   Schleswig-Holstein), sieht das Büro bei jedem Antrag den letzten Tag für eine Ablehnung. Er wird beim Antrag
-  festgehalten, ein später geändertes Land verschiebt ihn nicht, und ein offener Antrag lässt sich deshalb nicht
-  ändern. Danach lässt sich der Antrag nicht mehr ablehnen, und
-  der Lauf jede Minute trägt ihn als freigegeben ein, weil das Gesetz ihn dann als bewilligt ansieht. Bildungsurlaub zählt nicht auf den
-  Jahresurlaub, im Zeitkonto zählt er wie Urlaub, und ein Tag, an dem jemand krank ist, zählt auch hier nicht. Wer
-  weniger als fünf Tage in der Woche arbeitet, hat anteilig weniger Tage, gerundet auf halbe. Wer in Mecklenburg-Vorpommern
-  oder Rheinland-Pfalz in einem geraden Jahr eintritt, hat in diesem Jahr die Hälfte. Wartezeit, späte
-  Ankündigung und mehr Tage als der Anspruch sind Hinweise, keine Sperre, weil ein Betrieb freiwillig mehr geben darf.
-  Ob ein Kleinbetrieb ablehnen darf, nennt die Seite als Hinweis mit Fundstelle; die Beschäftigten zählt OpenGewerk
-  nicht. Bisher musste ein Betrieb Bildungsurlaub als Urlaub oder gar nicht eintragen. Einschränkungen: Die Wartezeit
-  zählt ab dem Eintritt in diesen Betrieb, nicht ab der ersten Arbeit in dem Land. Wo der Zeitraum mit dem ersten
-  Bildungsurlaub beginnt (Brandenburg), folgen die Zeiträume danach ohne Lücke aufeinander. Ein Antrag, der erst nach
-  dem Tag gestellt wird, bis zu dem das Büro ablehnen kann, löst keine Bewilligung von selbst aus. Nennt ein Gesetz Gründe für eine
+  festgehalten, ein später geändertes Land verschiebt ihn nicht, und ein offener Antrag lässt sich deshalb nicht ändern.
+  Danach lässt sich der Antrag nicht mehr ablehnen, und der Lauf jede Minute trägt ihn als freigegeben ein, weil das
+  Gesetz ihn dann als bewilligt ansieht. Bildungsurlaub zählt nicht auf den Jahresurlaub, im Zeitkonto zählt er wie
+  Urlaub, und ein Tag, an dem jemand krank ist, zählt auch hier nicht. Wer weniger als fünf Tage in der Woche arbeitet,
+  hat anteilig weniger Tage, gerundet auf halbe. Wer in Mecklenburg-Vorpommern oder Rheinland-Pfalz in einem geraden
+  Jahr eintritt, hat in diesem Jahr die Hälfte. Wartezeit, späte Ankündigung und mehr Tage als der Anspruch sind
+  Hinweise, keine Sperre, weil ein Betrieb freiwillig mehr geben darf. Ob ein Kleinbetrieb ablehnen darf, nennt die
+  Seite als Hinweis mit Fundstelle; die Beschäftigten zählt OpenGewerk nicht. Einschränkungen: Die Wartezeit zählt ab
+  dem Eintritt in diesen Betrieb, nicht ab der ersten Arbeit in dem Land. Ein Antrag, der erst nach dem Tag gestellt
+  wird, bis zu dem das Büro ablehnen kann, löst keine Bewilligung von selbst aus. Nennt ein Gesetz Gründe für eine
   Ablehnung mit einer Zahl, stehen sie in der Akte, etwa in Baden-Württemberg der Kleinbetrieb mit Stichtag und Zählung
-  der Teilzeit (#1314). Dass dort die Bewilligung ohne Antwort entfällt, wenn die Schiedsstelle
-  angerufen ist, trägt das Büro am offenen Antrag ein, solange der letzte Tag für eine Antwort noch kommt: Danach gibt der
-  Lauf ihn nicht von selbst frei, und ablehnen bleibt möglich. Ist zu einem Gesetz noch
-  eine Frage offen, sagt die Seite das.
+  der Teilzeit (#1314). Dass dort die Bewilligung ohne Antwort entfällt, wenn die Schiedsstelle angerufen ist, trägt das
+  Büro am offenen Antrag ein, solange der letzte Tag für eine Antwort noch kommt: Danach gibt der Lauf ihn nicht von
+  selbst frei, und ablehnen bleibt möglich. Ist zu einem Gesetz noch eine Frage offen, sagt die Seite das.
 - Prüfpflichten des Landes und Rauchwarnmelder am Objekt (#1293). Ein Objekt kennt jetzt sein Bundesland, das die
   Postleitzahl setzt und das Büro ändern kann, und wahlweise die Gebäudeart eines Sonderbaus. Am Objekt stehen dann die
   Prüfungen, die die Prüfverordnung des Landes für diese Gebäudeart verlangt, je Anlage mit Frist, Prüfer und
@@ -379,7 +411,7 @@ die Versionsnummern folgen der [Semantischen Versionierung](https://semver.org/l
   Angabe ist an der amtlichen Quelle gelesen und ein zweites Mal dagegen geprüft; wo etwas offen blieb, sagt sie es selbst (#1296). Ein falscher Eintrag fällt beim Laden auf, nicht erst bei einer Frage, und dreißig Tage bevor eine Vorschrift
   mit festem Ende ausläuft, legt der Workflow „Regelpakete erneuern“ ein Issue an. Die Feiertage liest die
   Handwerkersoftware jetzt von dort; das übrige Recht hat einen eigenen Einstieg
-  (`@opengewerk/platform-domain/state-law`), und was sie daraus macht, kommt mit #1293 bis #1295 in Phase 3.
+  (`@opengewerk/platform-domain/state-law`), und was sie daraus macht, steht unter #1293, #1294 und #1295.
 - Ein Kassenbuch ohne Kassenfunktion unter „Buchhaltung“ (#336). Jede Bewegung von Bargeld steht auf einer eigenen
   Zeile mit fortlaufender Nummer, Tag, Betrag und dem Bestand danach; am Ende jedes Tages steht der Bestand der Kasse.
   Eingetragen werden eine Rechnung, die bar bezahlt wurde (eine Zahlung auf die Kasse, wie unter „Offene Posten“), eine
@@ -392,8 +424,8 @@ die Versionsnummern folgen der [Semantischen Versionierung](https://semver.org/l
   selbst als Guthaben des Kunden neu (eine Neubuchung und ein Storno im Kassenbuch), denn ein Storno bewegt kein
   Bargeld. Bargeld beim Monteur hält die Löschung des Kunden auf. Warum: Im Handwerk wird auch bar bezahlt, etwa bei
   der Abrechnung vor Ort, und das musste bisher außerhalb von OpenGewerk aufgezeichnet werden. Eine Registrierkasse ist
-  das Kassenbuch nicht: Es druckt keinen Bon und kassiert nicht. Einschränkungen: Barausgaben für Material kommen mit
-  den Eingangsrechnungen. Einlage und Entnahme buchen auf die Privatkonten, auch in einer GmbH. Skonto bietet das
+  das Kassenbuch nicht: Es druckt keinen Bon und kassiert nicht. Eine Barausgabe für Material ist eine
+  Eingangsrechnung, die aus der Kasse bezahlt wird (#1324). Einschränkungen: Einlage und Entnahme buchen auf die Privatkonten, auch in einer GmbH. Skonto bietet das
   Kassenbuch nicht an; zieht ein Kunde bei Barzahlung Skonto ab, bleibt der Rest der Rechnung offen. Bargeld beim
   Monteur nimmt das Büro auch für einen Kunden entgegen, der inzwischen gelöscht oder nach einer Löschanfrage gesperrt
   ist, dann als Guthaben, das ihm nur zurückgezahlt wird; die Rechnungen eines gesperrten Kunden stehen dabei noch
@@ -1026,10 +1058,11 @@ die Versionsnummern folgen der [Semantischen Versionierung](https://semver.org/l
   Anliegen und Kontaktdaten ohne Frist im Änderungsprotokoll, denn geschwärzt wurde nur ein Lead, den das Löschkonzept
   gelöscht hat. Das Büro darf Leads löschen, schwärzen darf nur, wer den Betrieb führt; deshalb geschieht es nicht von
   selbst. Auch früher von Hand gelöschte Leads stehen dort.
-- Offene Links zu einem neuen Passwort speichert OpenGewerk jetzt so wie Einladungen und die Links zum Kalender
-  (#1415). Links, die beim Update offen sind, gelten bis zum Ende ihrer Stunde weiter. Bekommt das Konto eine
-  neue Adresse, gelten offene Links nicht mehr, auch keiner, der gerade erst unterwegs ist. Warum: Alle Links, die per Mail kommen, sollen gleich
-  behandelt werden, und keiner soll über eine Adresse weiterhelfen, die nicht mehr zum Konto gehört.
+- Offene Links zu einem neuen Passwort speichert OpenGewerk jetzt nur als Hash, so wie Einladungen und die Links zum
+  Kalender (#1415, GHSA-pcc8-qfr5-gg86, GHSA-89mm-6h27-927p). Links, die beim Update offen sind, gelten bis zum Ende ihrer Stunde weiter. Bekommt das Konto eine
+  neue Adresse, gelten offene Links nicht mehr, auch keiner, der gerade erst unterwegs ist. Warum: Bisher stand der Wert
+  aus dem Link lesbar in der Datenbank, solange er galt. Wer sie oder eine frische Kopie davon lesen konnte, hätte damit
+  ein neues Passwort setzen können. Und ein Link, der genau beim Wechsel der Adresse entstand, ging noch an die alte.
 - Ein neuer Name lässt die E-Mail-Adresse des Kontos jetzt in Ruhe (#1447). Warum: Wer den Namen änderte, während eine
   neue Adresse bestätigt wurde, setzte damit die alte wieder ein, obwohl das Protokoll die neue nannte. Name und Eintrag
   ins Protokoll kommen außerdem zusammen oder gar nicht. Ist das Protokoll länger belegt, sagt es die Seite nach wenigen
