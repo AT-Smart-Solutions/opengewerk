@@ -24,13 +24,18 @@ describe('a statement', () => {
       expect(
         readStatements(
           bytes(
-            camtStatement(iban, [came, { on: '2026-11-21', cents: -890 }], { version, report }),
+            camtStatement(iban, [came, { on: '2026-11-21', cents: -890 }], {
+              version,
+              report,
+              madeAt: '2026-11-22T06:00:00+01:00',
+            }),
           ),
         ),
       ).toEqual([
         {
           iban,
           bank: 'Volksbank Musterstadt',
+          madeOn: '2026-11-22',
           transactions: [
             {
               bookedOn: '2026-11-20',
@@ -225,6 +230,42 @@ describe('a statement', () => {
     expect(both[0]?.transactions.map((each) => each.occurrence)).toEqual([1, 1])
   })
 
+  it('is from the day the bank made it, of several the last, and of none where one does not say', async () => {
+    const file = (madeAt?: string, statementMadeAt?: string) =>
+      bytes(camtStatement(iban, [came], { madeAt, statementMadeAt }))
+    const madeOn = (each: Uint8Array) => readStatements(each)[0]?.madeOn
+    const zip = (...files: Uint8Array[]) =>
+      zipBytes(
+        files.map((each, index) => ({
+          name: `${String(index)}.xml`,
+          bytes: () => Promise.resolve(each),
+        })),
+        { time: 0, date: 33 },
+      )
+
+    expect(madeOn(file('2027-01-02T06:15:00'))).toBe('2027-01-02')
+    // The statement knows it better than the message around it, and in Germany.
+    expect(madeOn(file('2027-01-02T06:15:00', '2026-12-31T23:30:00Z'))).toBe('2027-01-01')
+    expect(madeOn(file())).toBeNull()
+    expect(madeOn(file('gestern'))).toBeNull()
+    // Its own is unreadable, which the day of the message does not make up for.
+    expect(madeOn(file('2027-01-02T06:15:00', 'gestern'))).toBeNull()
+    // In Germany already in the year 10000, which is no day to count from.
+    expect(madeOn(file('9999-12-31T23:59:59Z'))).toBeNull()
+    expect(
+      madeOn(
+        await zip(
+          file('2026-12-01T06:00:00'),
+          file('2027-01-02T06:00:00'),
+          file('2026-12-02T06:00:00'),
+        ),
+      ),
+    ).toBe('2027-01-02')
+    expect(
+      madeOn(await zip(file('2026-12-01T06:00:00'), file(), file('2026-12-02T06:00:00'))),
+    ).toBeNull()
+  })
+
   it('counts two that differ in the day of their value alone as two', () => {
     const card = { on: '2026-12-12', cents: -5_000, name: 'Baumarkt', purpose: 'Karte' }
 
@@ -313,6 +354,25 @@ describe('a statement', () => {
     // With the spaces where the bank breaks it, just as long as what is kept: nothing is missing.
     expect(told([{ ...entry, purpose: 'A'.repeat(973) }])).toEqual([[1, 1_000, false]])
   })
+
+  // Spaces go with the reading of the text, digits only with what is made of it.
+  it.each([
+    ['before it', `${' '.repeat(3_000_000)}2027-01-02T06:15:00`],
+    ['in its seconds', `2027-01-02T06:15:00.${'1'.repeat(3_000_000)}`],
+  ])(
+    'goes through a long day of the message once, and not for each of its statements: %s',
+    (_, madeAt) => {
+      const text = camtStatement(iban, [came], { madeAt: '2027-01-02T06:15:00' })
+      const each = /<Stmt>.*<\/Stmt>/su.exec(text)?.[0] ?? ''
+      const long = text.replace('2027-01-02T06:15:00', madeAt).replace(each, each.repeat(8_000))
+      const [found] = readStatements(bytes(long))
+
+      expect(each).not.toBe('')
+      expect(found?.madeOn).toBe('2027-01-02')
+      expect(found?.transactions).toHaveLength(8_000)
+    },
+    5_000,
+  )
 
   it('goes through a long text of the bank once, and not for each payer of the entry', () => {
     const parts = Array.from({ length: 400 }, () => ({ cents: 100 }))

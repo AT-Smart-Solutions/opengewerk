@@ -39,6 +39,7 @@ import {
 
 import { chosenChartOf, firstOpenDayFrom } from '../database/document-bookings.js'
 import { book, BookingRefused } from '../database/journal.js'
+import { todayInGermany } from '../today.js'
 import {
   bankAccounts,
   bankLinks,
@@ -144,6 +145,23 @@ export interface ReadIn {
   readonly known: number
 }
 
+/**
+ * The day a file is from, which the years it is kept count from (#1331): when
+ * the bank made it, and no day before the last it tells of. Where it does not
+ * say, or names a day to come, it was there by the day it is read. A
+ * transaction may be booked for a day ahead, as around the turn of the year;
+ * more than a month ahead is a mistake, and would keep it for that long.
+ */
+function madeOnOf(statements: readonly ReadStatement[], today: IsoDate): IsoDate {
+  const furthest = addDays(today, 31)
+  const days = statements.flatMap(({ madeOn, transactions }) => [
+    madeOn === null || madeOn > today ? today : madeOn,
+    ...transactions.map(({ bookedOn }) => (bookedOn > furthest ? today : bookedOn)),
+  ])
+
+  return days.reduce((last, day) => (day > last ? day : last), days[0] ?? today)
+}
+
 /** Keeps the statements of a file: the account by its IBAN, and each transaction once. */
 export async function keepStatements(
   tx: TenantTransaction,
@@ -153,7 +171,12 @@ export async function keepStatements(
 ): Promise<ReadIn> {
   await tx
     .insert(bankStatements)
-    .values({ tenantId, fileSha256: file.sha256, fileName: file.name })
+    .values({
+      tenantId,
+      fileSha256: file.sha256,
+      fileName: file.name,
+      madeOn: madeOnOf(statements, todayInGermany()),
+    })
     .onConflictDoNothing({ target: [bankStatements.tenantId, bankStatements.fileSha256] })
 
   const [statement] = await tx
