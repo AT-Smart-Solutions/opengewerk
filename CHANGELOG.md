@@ -9,6 +9,14 @@ die Versionsnummern folgen der [Semantischen Versionierung](https://semver.org/l
 
 ### Hinzugefügt
 
+- Umsätze mit einem Knopf von der Bank holen, vorerst nur in der Vorschau (#1461). Unter „Buchhaltung“, „Bank“ holt
+  „Jetzt abrufen“ die gebuchten Umsätze über FinTS und nennt danach, wann abgerufen wurde und wie viele neu sind. Ein
+  zweiter Abruf bringt nichts doppelt, und was ein eingelesener Kontoauszug schon nannte, wird an der Nummer der Bank
+  erkannt. Lehnt die Bank die Anmeldung ab, versucht es OpenGewerk nicht noch einmal, damit die Bank den Zugang nicht
+  sperrt. Einschränkung: In einer Installation gibt es den Knopf noch nicht, denn es fehlen die Einrichtung des
+  Zugangs und die Freigabe in der App der Bank; die Vorschau fragt nur eine erfundene Übungsbank. Warum: Den
+  Kontoauszug bei der Bank herunterzuladen und hier einzulesen sind jeden Tag dieselben Handgriffe. Die Migration 0221
+  bringt eine Tabelle.
 - Rechnungen und Mahnungen sagen, welche Nummer der Kunde bei der Überweisung angeben soll (#1466), und tragen einen
   QR-Code dafür (#1468). Scannt der Kunde ihn mit der App seiner Bank, sind Empfänger, IBAN, Betrag und Nummer schon
   eingetragen. Die E-Rechnung nennt dieselbe Nummer im Feld für den Verwendungszweck (BT-83). Warum: Steht die Nummer

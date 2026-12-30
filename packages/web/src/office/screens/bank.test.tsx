@@ -5,9 +5,9 @@ import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { InRouter } from '../../app/in-router.js'
-import type { BankTransactionRow, BankView } from '../../session/bank.js'
+import type { BankFetching, BankTransactionRow, BankView } from '../../session/bank.js'
 import { aTenantChoice } from '../../session/test-tenants.js'
-import { BankScreen, proposalText } from './bank.js'
+import { BankScreen, fetchedAt, proposalText } from './bank.js'
 
 /** The bank account of the business (#333), on the screen. */
 
@@ -1252,5 +1252,150 @@ describe('who may', () => {
     await act(() => new Promise((done) => setTimeout(done, 20)))
     expect(screen.getByText(/wer das Journal ansehen darf/)).toBeTruthy()
     expect(calls.filter((call) => call.path.startsWith('/bank'))).toEqual([])
+  })
+})
+
+describe('fetching from the bank', () => {
+  const path = '/bank?show=open&page=0'
+  const button = { name: 'Jetzt abrufen' }
+  const never: BankFetching = {
+    running: false,
+    locked: false,
+    last: null,
+    failure: null,
+    balanceDiffers: false,
+  }
+  /** Noon today, whatever today is. */
+  const at = new Date(new Date().setHours(12, 0, 0, 0)).toISOString()
+  const stands = (change: Partial<BankFetching> = {}) => {
+    answers.set(path, view([row()], { fetching: { ...never, ...change } }))
+  }
+  const said = () => document.body.textContent ?? ''
+
+  it('has no button and no word where the business has no access', async () => {
+    shown()
+
+    const read = await screen.findByRole('button', { name: 'Kontoauszug einlesen' })
+
+    await screen.findByText('Umsätze')
+    expect(read).toBeTruthy()
+    expect(screen.queryByRole('button', button)).toBeNull()
+    expect(said()).not.toMatch(/abgerufen/)
+    expect(said()).toContain('Umsätze aus dem Kontoauszug, jeder mit einem Vorschlag zum Buchen')
+  })
+
+  it('starts with a click, waits until it is through and shows what came', async () => {
+    stands()
+    shown()
+    await screen.findByText('Noch nie abgerufen')
+    expect(said()).toContain('Umsätze vom Konto, jeder mit einem Vorschlag zum Buchen')
+    stands({ running: true })
+    await userEvent.click(screen.getByRole('button', button))
+
+    const waiting = await screen.findByRole('button', { name: 'Wird abgerufen …' })
+
+    // Locked while it is in focus: it says so, and lets no press through.
+    expect(waiting.getAttribute('aria-disabled')).toBe('true')
+    await userEvent.click(waiting)
+    expect(sent()).toEqual([['POST', '/bank/fetch', {}]])
+    answers.set(
+      path,
+      view([row(), row({ id: 't-2', partnerName: 'Neu Dabei' })], {
+        fetching: { ...never, last: { at, added: 5 } },
+      }),
+    )
+    // Asked again by itself, every two seconds.
+    await screen.findByText('Neu Dabei', {}, { timeout: 4000 })
+    expect(said()).toMatch(/Zuletzt abgerufen: heute, \d\d?:\d\d Uhr, 5 neue Umsätze/)
+    expect(screen.getByRole('button', button)).toBeTruthy()
+    expect(sent()).toHaveLength(1)
+  })
+
+  it.each([
+    [0, '0 neue Umsätze'],
+    [1, '1 neuer Umsatz'],
+    [5, '5 neue Umsätze'],
+  ])('says of %i that they are new', async (added, text) => {
+    stands({ last: { at, added } })
+    shown()
+    expect((await screen.findByText(text)).tagName).toBe('STRONG')
+  })
+
+  it('names the day and the hour as in Germany', () => {
+    const now = '2026-12-29' as never
+
+    expect(fetchedAt('2026-12-29T13:32:00Z', now)).toBe('heute, 14:32 Uhr')
+    expect(fetchedAt('2026-12-28T23:30:00Z', now)).toMatch(/^heute, 0?0:30 Uhr$/)
+    expect(fetchedAt('2026-12-28T13:32:00Z', now)).toBe('gestern, 14:32 Uhr')
+    expect(fetchedAt('2026-07-01T12:32:00Z', now)).toBe('01.07.2026, 14:32 Uhr')
+  })
+
+  it.each<[string, Partial<BankFetching>, string]>([
+    [
+      'the bank refused it',
+      { failure: 'refused' },
+      'Die Bank hat den Abruf abgelehnt. Deine Umsätze sind unverändert.',
+    ],
+    [
+      'the access is locked, whatever else is known',
+      { locked: true, failure: 'failed' },
+      'Die Bank hat den Abruf abgelehnt. Deine Umsätze sind unverändert.',
+    ],
+    [
+      'anything else went wrong',
+      { failure: 'failed' },
+      'Der Abruf hat nicht geklappt. Deine Umsätze sind unverändert.',
+    ],
+    [
+      'the balance does not fit',
+      { last: { at, added: 5 }, balanceDiffers: true },
+      'Der Saldo der Bank passt nicht zu den Umsätzen. Vielleicht fehlt einer. Bitte vergleiche mit deinem Kontoauszug.',
+    ],
+  ])('says it where %s, and the button stays', async (_, change, sentence) => {
+    stands(change)
+    shown()
+    await screen.findByText(sentence)
+    expect((screen.getByRole('button', button) as HTMLButtonElement).disabled).toBe(false)
+  })
+
+  it('says why it did not start', async () => {
+    stands()
+    shown()
+    declined = 'Der Tag, ab dem abgerufen wird, kommt erst noch.'
+    await userEvent.click(await screen.findByRole('button', button))
+    expect((await screen.findByRole('alert')).textContent).toBe(declined)
+    expect(screen.getByRole('button', button)).toBeTruthy()
+  })
+
+  it('tells who only reads how it went, without a button', async () => {
+    signedInAs(['journal.read'])
+    stands({ last: { at, added: 5 } })
+    shown()
+    await screen.findByText('5 neue Umsätze')
+    expect(screen.queryByRole('button', button)).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Kontoauszug einlesen' })).toBeNull()
+  })
+
+  it('lets an answer go that comes after somebody changed the tenant', async () => {
+    let answer = () => {}
+
+    held = new Promise((resolve) => {
+      answer = resolve
+    })
+    declined = 'Das war im anderen Betrieb.'
+    stands()
+    shown()
+    await userEvent.click(await screen.findByRole('button', button))
+    await screen.findByRole('button', { name: 'Wird abgerufen …' })
+
+    const asked = calls.length
+
+    page.turn += 1
+    await act(async () => {
+      answer()
+      await new Promise((done) => setTimeout(done, 50))
+    })
+    expect(said()).not.toContain('anderen Betrieb')
+    expect(calls).toHaveLength(asked)
   })
 })

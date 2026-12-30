@@ -1,4 +1,10 @@
-import type { BankProposal, BankRule } from '@opengewerk/domain'
+import {
+  addDays,
+  type BankProposal,
+  type BankRule,
+  berlinDay,
+  type IsoDate,
+} from '@opengewerk/domain'
 import {
   Button,
   Dialog,
@@ -8,7 +14,7 @@ import {
   SelectField,
   Status,
 } from '@opengewerk/platform-web'
-import { date, euros } from '@opengewerk/platform-web/format'
+import { date, euros, today } from '@opengewerk/platform-web/format'
 import {
   Empty,
   FromBefore,
@@ -17,22 +23,25 @@ import {
   PageHead,
   Screen,
 } from '@opengewerk/platform-web/office'
-import { accountTurn, stillTurn } from '@opengewerk/platform-web/sync'
+import { accountTurn, RequestRefused, stillTurn } from '@opengewerk/platform-web/sync'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { Check, Plus } from 'lucide-react'
+import { Check, Lock, Plus, RefreshCw, TriangleAlert } from 'lucide-react'
 import { type FormEvent, useRef, useState } from 'react'
 
+import { clockOf } from '../../app/appointments.js'
 import { useMay } from '../../app/queries.js'
 import { sentenceOf } from '../../app/sentence-of.js'
 import { uncheckedFiles } from '../../app/unchecked-files.js'
 import {
   bank,
+  type BankFetching,
   bankKey,
   bankPageSize,
   type BankTransactionRow,
   type BankView,
   bookOnAccount,
   bookProposal,
+  fetchFromBank,
   letGo,
   readStatement,
   removeBankRule,
@@ -86,6 +95,53 @@ const linkText = {
 const whatOf = (row: BankTransactionRow): string =>
   `${row.partnerName ?? 'Ohne Namen'}, ${euros(row.amountCents)} am ${date(row.bookedOn)}`
 
+const newTransactions = (added: number): string =>
+  added === 1 ? '1 neuer Umsatz' : `${String(added)} neue Umsätze`
+
+/** "heute, 14:32 Uhr", by the clock of Germany. */
+export function fetchedAt(at: string, now: IsoDate): string {
+  const day = berlinDay(at)
+  const named = day === now ? 'heute' : day === addDays(now, -1) ? 'gestern' : date(day)
+
+  return `${named}, ${clockOf(at)} Uhr`
+}
+
+/** When the bank was asked last and what came of it, for everybody who reads the page (#1461). */
+function Fetched({ fetching }: { readonly fetching: BankFetching }) {
+  const { last, running } = fetching
+  const refused = fetching.locked || fetching.failure === 'refused'
+
+  return (
+    <div aria-live="polite" className="flex flex-col gap-2.5">
+      <p className="m-0 text-[14px] text-ink">
+        {last === null ? (
+          'Noch nie abgerufen'
+        ) : (
+          <>
+            {`Zuletzt abgerufen: ${fetchedAt(last.at, today() as IsoDate)}, `}
+            <strong className="font-semibold">{newTransactions(last.added)}</strong>
+          </>
+        )}
+      </p>
+      {running ? null : refused ? (
+        <NoteBox tone="conflict" icon={Lock}>
+          Die Bank hat den Abruf abgelehnt. Deine Umsätze sind unverändert.
+        </NoteBox>
+      ) : fetching.failure === 'failed' ? (
+        <NoteBox tone="waiting" icon={TriangleAlert}>
+          Der Abruf hat nicht geklappt. Deine Umsätze sind unverändert.
+        </NoteBox>
+      ) : null}
+      {running || !fetching.balanceDiffers ? null : (
+        <NoteBox tone="waiting" icon={TriangleAlert}>
+          Der Saldo der Bank passt nicht zu den Umsätzen. Vielleicht fehlt einer. Bitte vergleiche
+          mit deinem Kontoauszug.
+        </NoteBox>
+      )}
+    </div>
+  )
+}
+
 export function BankScreen() {
   const mayRead = useMay('journal.read')
   const mayWrite = useMay('journal.write')
@@ -97,6 +153,9 @@ export function BankScreen() {
   const [show, setShow] = useState<'open' | 'all'>('open')
   const [page, setPage] = useState(0)
   const [reading, setReading] = useState(false)
+  /** From the click until the page knows that it runs. */
+  const [starting, setStarting] = useState(false)
+  const [notStarted, setNotStarted] = useState<string | null>(null)
   const [told, setTold] = useState<readonly string[]>([])
   /** What the server last refused, and at which transaction. */
   const [refused, setRefused] = useState<{ readonly id: string; readonly text: string } | null>(
@@ -108,8 +167,39 @@ export function BankScreen() {
     enabled: mayRead,
     // Payments, the journal and the cash book change it from many a screen: read afresh with each visit.
     staleTime: 0,
+    refetchInterval: (query) => (query.state.data?.fetching?.running === true ? 2000 : false),
   })
   const view = mayRead && !missing(asked) ? asked.data : undefined
+
+  const fetching = view?.fetching
+  const running = starting || fetching?.running === true
+
+  async function fetchNow() {
+    const turn = accountTurn()
+
+    setStarting(true)
+    setNotStarted(null)
+    setTold([])
+
+    let problem: string | null = null
+
+    try {
+      await fetchFromBank()
+    } catch (error) {
+      // One that runs already or a bank that said no: the page says so by itself once it is read again.
+      problem = error instanceof RequestRefused && error.status === 409 ? null : sentenceOf(error)
+    }
+
+    // Another tenant or another account since: the answer is about the one before.
+    if (stillTurn(turn)) {
+      setNotStarted(problem)
+      setShow('open')
+      setPage(0)
+      await queries.invalidateQueries({ queryKey: bankKey })
+    }
+
+    setStarting(false)
+  }
 
   async function takeIn(files: readonly File[]) {
     setReading(true)
@@ -123,7 +213,7 @@ export function BankScreen() {
         const { added, known } = await readStatement(file)
 
         said.push(
-          `„${file.name}“: ${added === 1 ? '1 neuer Umsatz' : `${String(added)} neue Umsätze`}${known === 0 ? '' : `, ${String(known)} waren schon da`}.`,
+          `„${file.name}“: ${newTransactions(added)}${known === 0 ? '' : `, ${String(known)} waren schon da`}.`,
         )
       } catch (error) {
         said.push(`„${file.name}“: ${sentenceOf(error)}`)
@@ -158,7 +248,11 @@ export function BankScreen() {
     <Screen>
       <PageHead
         title="Bank"
-        sub="Umsätze aus dem Kontoauszug, jeder mit einem Vorschlag zum Buchen"
+        sub={
+          fetching === undefined
+            ? 'Umsätze aus dem Kontoauszug, jeder mit einem Vorschlag zum Buchen'
+            : 'Umsätze vom Konto, jeder mit einem Vorschlag zum Buchen'
+        }
         actions={
           mayWrite ? (
             <>
@@ -180,8 +274,20 @@ export function BankScreen() {
                   }
                 }}
               />
+              {fetching === undefined ? null : (
+                <Button
+                  tone="primary"
+                  icon={RefreshCw}
+                  disabled={running}
+                  onClick={() => {
+                    void fetchNow()
+                  }}
+                >
+                  {running ? 'Wird abgerufen …' : 'Jetzt abrufen'}
+                </Button>
+              )}
               <Button
-                tone="primary"
+                tone={fetching === undefined ? 'primary' : 'secondary'}
                 icon={Plus}
                 disabled={reading}
                 onClick={() => {
@@ -194,6 +300,8 @@ export function BankScreen() {
           ) : null
         }
       />
+      {fetching === undefined ? null : <Fetched fetching={{ ...fetching, running }} />}
+      <Problem text={notStarted} />
       {mayWrite && view?.scanned === false ? (
         <p className="m-0 text-[13px] leading-[1.4] text-ink-muted">{uncheckedFiles}</p>
       ) : null}

@@ -1001,6 +1001,28 @@ export const auditTables: Readonly<Record<string, AuditTableWords>> = {
     label: 'Regel für Bankumsätze',
     fields: { contains: 'Enthält', direction: 'Richtung', account: 'Konto', text: 'Text' },
   },
+  bank_accesses: {
+    label: 'Bankzugang',
+    fields: {
+      bank_name: 'Bank',
+      iban: 'IBAN',
+      url: 'Adresse der Bank',
+      bank_code: 'Bankleitzahl',
+      login: 'Kennung bei der Bank',
+      start_day: 'Umsätze ab',
+      system_id: 'Kennung dieser Installation bei der Bank',
+      locked_at: 'Gesperrt am',
+      running_until: 'Abruf läuft bis',
+      login_open: 'Anmeldung bei der Bank offen',
+      unclear_tries: 'Offene Versuche mit der PIN',
+      last_ended_at: 'Letzter Abruf',
+      last_failure: 'Grund des Fehlschlags',
+      last_succeeded_at: 'Letzter gelungener Abruf',
+      last_added: 'Neue Umsätze',
+      last_balance_differs: 'Saldo passt nicht',
+      last_gap: 'Lücke im Zeitraum',
+    },
+  },
   payroll_settings: {
     label: 'Einstellungen für die Lohnabrechnung',
     fields: {

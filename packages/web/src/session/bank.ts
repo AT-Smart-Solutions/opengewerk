@@ -29,6 +29,18 @@ export interface BankTransactionRow {
   readonly cashLines: readonly CashOnTheWay[]
 }
 
+/** How fetching from the bank stands (#1461), and how it went last. */
+export interface BankFetching {
+  readonly running: boolean
+  /** The bank refused the login, and is not asked again until there is another PIN. */
+  readonly locked: boolean
+  /** The last fetch that worked. */
+  readonly last: { readonly at: string; readonly added: number } | null
+  /** How the last one ended, where it brought nothing. */
+  readonly failure: 'refused' | 'failed' | null
+  readonly balanceDiffers: boolean
+}
+
 export interface BankView {
   readonly accounts: readonly {
     readonly id: string
@@ -44,6 +56,8 @@ export interface BankView {
   readonly transitAccount: string | null
   /** Whether a statement is checked for viruses on this instance (#340). */
   readonly scanned: boolean
+  /** Only where the business has an access to its bank. */
+  readonly fetching?: BankFetching
 }
 
 export const bankKey = ['bank'] as const
@@ -66,6 +80,11 @@ export function readStatement(
       'X-File-Name': encodeURIComponent(file.name),
     },
   })
+}
+
+/** Starts a fetch from the bank. How it goes is in the next answer of `bank`. */
+export function fetchFromBank(): Promise<unknown> {
+  return request('/bank/fetch', { method: 'POST', body: '{}' })
 }
 
 const one = (id: string) => `/bank/transactions/${encodeURIComponent(id)}`

@@ -156,6 +156,39 @@ export class IncomingFiles {
     }
   }
 
+  /**
+   * Takes files in that the server fetched itself (#1461): each goes the way
+   * of one somebody sends, and none is stored before all of them were
+   * accepted. Their names are given by whoever fetched them.
+   */
+  async takeFetched<Accepted>(
+    identity: RequestIdentity,
+    documents: readonly Uint8Array[],
+    declared: string,
+    accept: (file: Omit<IncomingFile, 'name'>, scanToo: ScanToo) => Promise<Accepted> | Accepted,
+  ): Promise<
+    readonly {
+      readonly file: Omit<IncomingFile, 'name'>
+      readonly blob: Awaited<ReturnType<FileStorage['put']>>
+      readonly accepted: Accepted
+    }[]
+  > {
+    const checked: (Omit<IncomingFile, 'name'> & { readonly accepted: Accepted })[] = []
+
+    // One after the other: each waits for a place on the scanner.
+    for (const bytes of documents) {
+      checked.push(await this.examined(identity, bytes, declared, accept))
+    }
+
+    const taken = []
+
+    for (const { accepted, ...file } of checked) {
+      taken.push({ file, blob: await this.store.put(file.bytes), accepted })
+    }
+
+    return taken
+  }
+
   /** Counts a file, sends it through the scanner and has it looked at. */
   private async examined<Accepted>(
     identity: RequestIdentity,

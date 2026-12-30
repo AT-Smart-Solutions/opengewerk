@@ -62,6 +62,16 @@ Das baut die Oberfläche, legt in einer eigenen Datenbank `opengewerk_preview` e
 
 **Die Vorschau lässt jede Anfrage durch und ist deshalb eingezäunt.** Sie liegt unter `packages/server/src/preview/` und wird nicht nach `dist` übersetzt, sondern nach `preview-build/`, und steht damit in keinem Abbild. Sie startet nicht mit `NODE_ENV=production`, lauscht nur auf 127.0.0.1 und nimmt nur eine Datenbank auf diesem Rechner, deren Name auf `_preview` endet; gelesen wird die Adresse aus `PREVIEW_DATABASE_URL` und nie aus `DATABASE_URL`. Hinter dem Wächter ist alles echt: Rechte, Mandantentrennung und Audit-Log. Ein Test lässt die Beispieldaten bei jedem Lauf gegen die echten Routen laufen, damit eine geänderte Route hier auffällt und nicht erst beim nächsten Start der Vorschau.
 
+**Umsätze abrufen geht in der Vorschau von einer Übungsbank (#1461).** Sie liegt unter `packages/server/src/preview/practice-bank/`, spricht FinTS wie eine Bank, und alles an ihr ist erfunden. Nach dem ersten Bauen der Vorschau startet sie in einem Container, dessen Port nur dieser Rechner erreicht:
+
+```bash
+docker run --rm --name practice-bank -p 127.0.0.1:55642:8080 -v "$PWD/packages/server:/app:ro" \
+  node:24-alpine node /app/preview-build/preview/practice-bank/main.js
+PREVIEW_BANK_URL=http://127.0.0.1:55642/ pnpm run preview
+```
+
+Mit `PREVIEW_BANK_URL` hat der Beispielbetrieb einen Zugang zur Übungsbank, und die Seite „Bank“ zeigt „Jetzt abrufen“. Die Vorschau fragt genau diese Adresse und keine andere. Ohne die Variable sieht die Seite aus wie in einer Installation, in der es den Abruf noch nicht gibt.
+
 Wer dabei an der Oberfläche baut, lässt die Vorschau laufen und startet daneben `pnpm --filter @opengewerk/web run dev`; Vite reicht die API an Port 23700 weiter. Ein PDF entsteht, wenn `RENDERER_URL` und `RENDERER_TOKEN` gesetzt sind, wie bei einer Instanz. Die Anmeldung selbst deckt die Vorschau nicht ab, die prüfen die Tests der Anmeldebildschirme.
 
 ## Datenbank

@@ -72,7 +72,7 @@ const mostTransactions = 50_000
 const mostTags = 50 * mostTransactions
 const mostFiles = 1_000
 
-const statementNamespace = /^urn:iso:std:iso:20022:tech:xsd:camt\.05[23]\.001\.\d{2}$/
+export const statementNamespace = /^urn:iso:std:iso:20022:tech:xsd:camt\.05[23]\.001\.\d{2}$/
 
 const noStatement =
   'Die Datei ist kein Kontoauszug im Format CAMT. Die Bank bietet ihn zum Herunterladen an, oft als „CAMT.053“ oder „CAMT.052“.'
@@ -137,7 +137,7 @@ function dayIn(text: string | null, kind: 'day' | 'moment'): IsoDate | null {
 }
 
 /** The signed cents of an amount, with the side it stands on. The side is its sign: one with its own says nothing sure. */
-function centsOf(amount: Part, side: string | null): number | null {
+export function centsOf(amount: Part, side: string | null): number | null {
   const cents = centsOfAmount(amount.text() ?? '')
 
   return cents === null || cents < 0 || (side !== 'CRDT' && side !== 'DBIT')
