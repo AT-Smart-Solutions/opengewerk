@@ -51,8 +51,6 @@ type Question = 'activate' | 'discard' | 'remove'
 interface Asked {
   readonly what: Question
   readonly paper: LetterPaperView
-  /** The settings on the screen belong to it, and are gone with it. */
-  readonly shown: boolean
 }
 
 /** On which pages a letter paper lies, inside a sentence. */
@@ -257,7 +255,10 @@ export function LetterPaperSection({
     onSuccess: async (_, asked) => {
       await done.onSuccess()
 
-      if (asked.shown) {
+      // Beside a draft the settings are those of the draft, also of one that came meanwhile.
+      const drafted = queries.getQueryData<LetterheadView>(letterheadKey)?.paper.draft ?? null
+
+      if (asked.what !== 'remove' || drafted === null) {
         begin()
       }
     },
@@ -359,7 +360,7 @@ export function LetterPaperSection({
                     icon={Check}
                     disabled={busy || unkept}
                     onClick={() => {
-                      setAsking({ what: 'activate', paper: draft, shown: true })
+                      setAsking({ what: 'activate', paper: draft })
                     }}
                   >
                     Aktivieren
@@ -367,7 +368,7 @@ export function LetterPaperSection({
                   <Button
                     disabled={busy}
                     onClick={() => {
-                      setAsking({ what: 'discard', paper: draft, shown: true })
+                      setAsking({ what: 'discard', paper: draft })
                     }}
                   >
                     Entwurf verwerfen
@@ -396,7 +397,7 @@ export function LetterPaperSection({
                 <Button
                   disabled={busy}
                   onClick={() => {
-                    setAsking({ what: 'remove', paper: active, shown: draft === null })
+                    setAsking({ what: 'remove', paper: active })
                   }}
                 >
                   Briefpapier entfernen

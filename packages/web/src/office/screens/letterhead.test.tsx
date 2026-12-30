@@ -1030,6 +1030,37 @@ describe('the letter paper', () => {
     expect(button('Einstellungen übernehmen')).toBeTruthy()
   })
 
+  it('keeps what is typed for a draft that came while the question was open', async () => {
+    const person = await show(withPaper(paper('a'), null))
+
+    await person.click(await screen.findByLabelText('Weglassen'))
+    await person.click(screen.getByRole('button', { name: 'Briefpapier entfernen' }))
+    await screen.findByRole('alertdialog')
+    await readsAnew(withPaper(paper('a'), paper('b')))
+    expect(await screen.findByText('Entwurf, noch nicht aktiv')).toBeTruthy()
+    becomes('POST', `${root}/remove`, withPaper(null, paper('b')))
+    await person.click(await screen.findByRole('button', { name: 'Entfernen' }))
+    await waitFor(() => {
+      expect(button('Briefpapier entfernen')).toBeNull()
+    })
+    await waitFor(() => {
+      expect(locked('Entwurf verwerfen')).toBe(false)
+    })
+    expect(field('Weglassen').checked).toBe(true)
+  })
+
+  it('begins anew with the next one once the paper in use is gone', async () => {
+    const person = await show(withPaper(paper('a'), null))
+
+    await person.click(await screen.findByLabelText('Weglassen'))
+    becomes('POST', `${root}/remove`, stored)
+    await person.click(screen.getByRole('button', { name: 'Briefpapier entfernen' }))
+    await person.click(await screen.findByRole('button', { name: 'Entfernen' }))
+    await screen.findByText('Noch kein Briefpapier.')
+    await readsAnew(withPaper(null, paper('b')))
+    expect(((await screen.findByLabelText('Drucken')) as HTMLInputElement).checked).toBe(true)
+  })
+
   it('says on which pages it lies', async () => {
     const person = await show(withPaper(paper('a'), paper('b', { pages: 'first' })))
 
