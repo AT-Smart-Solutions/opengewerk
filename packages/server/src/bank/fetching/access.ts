@@ -1,6 +1,6 @@
 import type { TenantId } from '@opengewerk/domain'
 import type { SecretKey, TenantTransaction } from '@opengewerk/platform-server'
-import { and, eq, isNull, lte, or, sql } from 'drizzle-orm'
+import { and, eq, isNull, lt, lte, or, sql } from 'drizzle-orm'
 
 import { bankAccesses } from '../../database/schema/index.js'
 import { keepSecret, readSecret } from '../../secrets/store.js'
@@ -21,19 +21,40 @@ export interface Run {
   readonly accessId: BankAccessRow['id']
   readonly tenantId: TenantId
   readonly until: Date
+  /** How many tries in a row were unclear when it took the place. */
+  readonly tries: number
 }
+
+/**
+ * What a fetch does to the count of unclear tries. `cleared` where the bank
+ * answered the question for the transactions: only then has every bank
+ * looked at the PIN, whenever it does so. `one_more` where something with the
+ * PIN went out and what became of it is not known. `kept` where nothing went
+ * out, or where all was answered and nothing said about the PIN.
+ */
+export type Tries = 'kept' | 'one_more' | 'cleared'
+
+/** An unclear try may be a refused one, and a bank locks the account after a few: not a third. */
+const mostUnclearTries = 2
 
 /** Why a fetch brought nothing. No sentence of the bank is kept, only one of these. */
 export type FetchFailure = NonNullable<BankAccessRow['lastFailure']>
 
+export const isRunning = (access: BankAccessRow, now: Date): boolean =>
+  access.runningUntil !== null && access.runningUntil > now
+
 /**
  * Whether the bank must not be asked with the PIN that is kept: it refused
- * it, or a fetch is over without anybody having written down what became of
- * its login.
+ * it, a fetch is over without anybody having written down what became of its
+ * login, or two in a row did not hear what the bank made of it.
  */
 export const isLocked = (access: BankAccessRow, now: Date): boolean =>
   access.lockedAt !== null ||
-  (access.loginOpen && (access.runningUntil === null || access.runningUntil <= now))
+  (!isRunning(access, now) && (access.loginOpen || access.unclearTries >= mostUnclearTries))
+
+/** Whether one more unclear try locks the access, for whoever is about to click. */
+export const isLastTry = (access: BankAccessRow, now: Date): boolean =>
+  !isRunning(access, now) && !isLocked(access, now) && access.unclearTries > 0
 
 /** Whether the last fetch is over without anybody having written how: its server went away, or the database. */
 export const isUnfinished = (access: BankAccessRow, now: Date): boolean =>
@@ -47,8 +68,9 @@ export async function readAccess(tx: TenantTransaction): Promise<BankAccessRow |
 
 /**
  * Seals the PIN of the access and lifts its lock, both or neither. The only
- * way a lock ends: the bank refused this PIN, and asking it again with the
- * same one may cost the account.
+ * way a lock ends: the bank refused this PIN or may have, and asking it again
+ * with the same one may cost the account. What was wrong with the one before
+ * is forgotten with it.
  */
 export async function keepBankPin(
   tx: TenantTransaction,
@@ -59,7 +81,7 @@ export async function keepBankPin(
   // The row first, as in `lockAccess`: what is late there waits here, and reads the new PIN then.
   await tx
     .update(bankAccesses)
-    .set({ lockedAt: null, loginOpen: false })
+    .set({ lockedAt: null, loginOpen: false, unclearTries: 0, lastFailure: null })
     .where(eq(bankAccesses.tenantId, tenantId))
   await keepSecret(tx, key, tenantId, 'bank_pin', pin)
 }
@@ -67,23 +89,28 @@ export async function keepBankPin(
 /**
  * Takes the place for a fetch until `until`, or null where the access is
  * locked or a fetch has it. One statement with its conditions: of several at
- * once the database lets one through. From here on the login counts as open,
- * before anything is sent: whatever happens to this server, nobody signs in
- * with the same PIN until somebody has written down how it ended.
+ * once the database lets one through. How many tries were unclear by then
+ * comes with it, because what was read before may be from before the end of
+ * another fetch.
  */
 export async function claimRun(tx: TenantTransaction, now: Date, until: Date): Promise<Run | null> {
   const [row] = await tx
     .update(bankAccesses)
-    .set({ runningUntil: until, loginOpen: true })
+    .set({ runningUntil: until })
     .where(
       and(
         eq(bankAccesses.loginOpen, false),
         isNull(bankAccesses.deletedAt),
         isNull(bankAccesses.lockedAt),
+        lt(bankAccesses.unclearTries, mostUnclearTries),
         or(isNull(bankAccesses.runningUntil), lte(bankAccesses.runningUntil, now)),
       ),
     )
-    .returning({ accessId: bankAccesses.id, tenantId: bankAccesses.tenantId })
+    .returning({
+      accessId: bankAccesses.id,
+      tenantId: bankAccesses.tenantId,
+      tries: bankAccesses.unclearTries,
+    })
 
   return row === undefined ? null : { ...row, until }
 }
@@ -93,22 +120,62 @@ const ownPlace = (run: Run) =>
   and(eq(bankAccesses.id, run.accessId), eq(bankAccesses.runningUntil, run.until))
 
 /**
- * Writes down that the bank took the last login of a fetch. From here on
- * nobody has to wonder about the PIN where the server goes away.
+ * One more try, but for a login that is counted already or belongs to a PIN
+ * that was replaced since: both have closed it.
  */
-export async function closeLogin(tx: TenantTransaction, run: Run): Promise<void> {
-  await tx.update(bankAccesses).set({ loginOpen: false }).where(ownPlace(run))
+const oneMoreTry = sql`least(${mostUnclearTries}::integer, ${bankAccesses.unclearTries} + case when ${bankAccesses.loginOpen} then 1 else 0 end)`
+
+/**
+ * Writes down that the PIN is about to be sent, before the first message with
+ * it: whatever happens to this server from here on, nobody signs in with the
+ * same PIN until somebody has written down how it ended. False where nothing
+ * may be sent, because the place is lost or another PIN is kept by now.
+ */
+export async function openLogin(
+  tx: TenantTransaction,
+  key: SecretKey,
+  run: Run,
+  pin: string,
+): Promise<boolean> {
+  // The row first, as in `keepBankPin`: another PIN is there before or comes behind.
+  const [own] = await tx
+    .select({ id: bankAccesses.id })
+    .from(bankAccesses)
+    .where(ownPlace(run))
+    .for('update')
+  const kept = await readSecret(tx, key, run.tenantId, 'bank_pin')
+
+  if (own === undefined || kept.state !== 'readable' || kept.value !== pin) {
+    return false
+  }
+
+  await tx.update(bankAccesses).set({ loginOpen: true }).where(ownPlace(run))
+
+  return true
 }
 
 /**
- * Keeps the place for longer once the bank has answered, its login being no
- * question any more, or null where the place is lost: then nothing may be
+ * Writes down that the bank took the last login of a fetch. What it says to
+ * the question may still be about the PIN, so that counts as a try from here
+ * on, until it is answered: where the server goes away then, nobody has to
+ * wait for another PIN, but it does not happen without end either.
+ */
+export async function closeLogin(tx: TenantTransaction, run: Run): Promise<void> {
+  await tx
+    .update(bankAccesses)
+    .set({ loginOpen: false, unclearTries: oneMoreTry })
+    .where(ownPlace(run))
+}
+
+/**
+ * Keeps the place for longer once the bank has answered the question, the PIN
+ * being none any more, or null where the place is lost: then nothing may be
  * written any more.
  */
 export async function keepRun(tx: TenantTransaction, run: Run, until: Date): Promise<Run | null> {
   const kept = await tx
     .update(bankAccesses)
-    .set({ runningUntil: until, loginOpen: false })
+    .set({ runningUntil: until, loginOpen: false, unclearTries: 0 })
     .where(ownPlace(run))
     .returning({ id: bankAccesses.id })
 
@@ -158,6 +225,14 @@ export type RunResult =
       readonly systemId: string | null
     }
 
+const triesAfter = (run: Run, tries: Tries) =>
+  ({
+    cleared: 0,
+    one_more: oneMoreTry,
+    // As it was when it began: `closeLogin` may have counted, and another PIN set it to none.
+    kept: sql`least(${bankAccesses.unclearTries}, ${run.tries}::integer)`,
+  })[tries]
+
 /**
  * Writes how a fetch ended and gives its place back, or nothing where the
  * place is lost. A refused login is written in the same transaction, before.
@@ -166,6 +241,7 @@ export async function finishRun(
   tx: TenantTransaction,
   run: Run,
   result: RunResult,
+  tries: Tries,
   now: Date,
 ): Promise<boolean> {
   const finished = await tx
@@ -173,6 +249,7 @@ export async function finishRun(
     .set({
       runningUntil: null,
       loginOpen: false,
+      unclearTries: triesAfter(run, tries),
       lastEndedAt: now,
       lastFailure: result.failure,
       ...(result.failure === null

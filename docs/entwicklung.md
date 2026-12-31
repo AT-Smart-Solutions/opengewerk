@@ -78,7 +78,7 @@ Wie die Seite aussieht, wenn ein Abruf nichts bringt, zeigt die Übungsbank auf 
 curl -X PUT --data '"approval"' http://127.0.0.1:55642/practice/case
 ```
 
-Die Namen sind `fine`, `slow`, `silent`, `maintenance`, `approval`, `refused_order`, `unreadable`, `no_account`, `no_camt`, `refused_pin` und `unreadable_login`. Nach den letzten drei bleibt der Knopf aus, auch mit `fine`; dann hilft nur ein neuer Start der Vorschau. Die Sätze stehen an einer Stelle, in `packages/domain/src/model/bank-fetching.ts`.
+Die Namen sind `fine`, `slow`, `silent`, `silent_order`, `maintenance`, `approval`, `refused_order`, `unreadable`, `no_account`, `no_camt`, `refused_pin` und `unreadable_login`. Nach den letzten drei bleibt der Knopf aus, auch mit `fine`; dann hilft nur ein neuer Start der Vorschau. Dasselbe gilt nach zwei Abrufen hintereinander mit `silent` oder `silent_order`. Mit `maintenance` sperrt nichts: Nach dem ersten Abruf fragt der Server erst ohne PIN, ob die Bank da ist. Die Sätze stehen an einer Stelle, in `packages/domain/src/model/bank-fetching.ts`.
 
 Wer dabei an der Oberfläche baut, lässt die Vorschau laufen und startet daneben `pnpm --filter @opengewerk/web run dev`; Vite reicht die API an Port 23700 weiter. Ein PDF entsteht, wenn `RENDERER_URL` und `RENDERER_TOKEN` gesetzt sind, wie bei einer Instanz. Die Anmeldung selbst deckt die Vorschau nicht ab, die prüfen die Tests der Anmeldebildschirme.
 

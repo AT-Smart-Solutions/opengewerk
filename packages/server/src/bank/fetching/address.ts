@@ -8,9 +8,9 @@ import { isInternalAddress } from '@opengewerk/platform-server'
  * else: HTTPS on its port, on the internet. The push service of a device is
  * asked the same (`endpointProblem` of the foundation).
  *
- * Whether a name points inside of a network is not asked: the library of the
- * connection takes no resolver of its own. Before an address can be typed in
- * by somebody, that has to be closed.
+ * What a name stands for is not asked here, because it may stand for something
+ * else a moment later. The connection does so itself, in `post.ts`, and takes
+ * none that points inside of a network.
  */
 export function bankAddressProblem(address: string): string | null {
   let url: URL

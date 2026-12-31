@@ -39,15 +39,19 @@ import {
   closeLogin,
   type FetchFailure,
   finishRun,
+  isLastTry,
   isLocked,
+  isRunning,
   isUnfinished,
   keepRun,
   lockAccess,
+  openLogin,
   readAccess,
   type Run,
   type RunResult,
+  type Tries,
 } from './access.js'
-import { alwaysLock, type Answer, askBank, messageWaitMs } from './fints.js'
+import { alwaysLock, askBank, type Asked, bankIsThere, messageWaitMs } from './fints.js'
 import { fetchFrom } from './period.js'
 
 /**
@@ -93,7 +97,20 @@ export interface FetchingView {
   readonly last: { readonly at: string; readonly added: number } | null
   /** How the last one ended, where it brought nothing. */
   readonly failure: FetchFailure | null
+  /** The bank left one try without an answer, and is not asked again if it does so once more. */
+  readonly lastTry: boolean
   readonly balanceDiffers: boolean
+}
+
+/** An end the database did not take, with all it needs to be written later. */
+interface Unwritten {
+  readonly identity: RequestIdentity
+  readonly run: Run
+  readonly failure: FetchFailure
+  readonly tries: Tries
+  /** The PIN the bank refused, where it did. */
+  readonly refusedPin: string | null
+  readonly endedAt: Date
 }
 
 /** Ends a fetch with a kind and nothing else: there is no sentence in it that could be written anywhere. */
@@ -106,6 +123,13 @@ class FetchFailed extends Error {
   ) {
     super(failure)
   }
+}
+
+/** The place of a fetch while it runs. */
+interface Place {
+  run: Run
+  /** What the fetch does to the count of unclear tries, should it end here. */
+  tries: Tries
 }
 
 /** The place went to another fetch, or its time is up: nothing may be written. */
@@ -127,9 +151,9 @@ const failureOf = (access: BankAccessRow, now: Date): FetchFailure | null =>
 
 /**
  * Why no bank is asked at an address, whatever the rule says that was handed
- * in: until a login without an answer counts (#1461, step 1c), the same PIN
- * goes out with every click, which costs nothing at the practice bank on this
- * machine and may cost the account at a real one.
+ * in. An access that is locked is free again with another PIN alone, and
+ * nobody can type one in yet (#1462): a business whose bank was away twice
+ * would be stuck. The step that brings that takes this out.
  */
 const elsewhereProblem = (address: string): string | null =>
   URL.canParse(address) && new URL(address).hostname === '127.0.0.1'
@@ -160,8 +184,8 @@ const plainIban = (iban: string): string => iban.replaceAll(/\s/g, '').toUpperCa
 export class BankFetches implements BeforeApplicationShutdown {
   private readonly logger = new Logger(BankFetches.name)
   private readonly running = new Set<Promise<unknown>>()
-  /** Refusals the database did not take, by business: written before anybody is asked again. */
-  private readonly unwritten = new Map<TenantId, { readonly run: Run; readonly pin: string }>()
+  /** Ends the database did not take, by business: written before anybody is asked again. */
+  private readonly unwritten = new Map<TenantId, Unwritten>()
   private readonly limits: NonNullable<BankFetching['limits']>
 
   constructor(
@@ -183,15 +207,57 @@ export class BankFetches implements BeforeApplicationShutdown {
     }
   }
 
-  /** Lets what runs come to its end, but no longer than a bank has for it. */
+  /**
+   * Lets what runs come to its end, but no longer than a bank has for it. An
+   * end that is still to be written comes first: the time there is may be shorter.
+   */
   async beforeApplicationShutdown(): Promise<void> {
     let timer: ReturnType<typeof setTimeout> | undefined
     const enough = new Promise<void>((resolve) => {
-      timer = setTimeout(resolve, this.limits.bankMs)
+      timer = setTimeout(resolve, this.limits.bankMs + this.limits.messageMs)
     })
+    const finished = async (): Promise<void> => {
+      await this.writeAllEnds()
+      await this.settled()
+      await this.writeAllEnds()
+    }
 
-    await Promise.race([this.settled(), enough])
+    await Promise.race([finished(), enough])
     clearTimeout(timer)
+  }
+
+  /**
+   * Writes the end of the last fetch of a business where the database did not
+   * take it. Also before the page says how it stands: a login that is still
+   * open there bars the click that would write it.
+   */
+  async writeEnd(tenantId: TenantId): Promise<void> {
+    const end = this.unwritten.get(tenantId)
+    const { key } = this
+
+    if (end === undefined || key === null) {
+      return
+    }
+
+    await this.database.forTenant(end.identity, (tx) => this.writtenEnd(tx, key, end))
+
+    // Another one may have come since.
+    if (this.unwritten.get(tenantId) === end) {
+      this.unwritten.delete(tenantId)
+    }
+  }
+
+  private async writeAllEnds(): Promise<void> {
+    await Promise.allSettled([...this.unwritten.keys()].map((tenantId) => this.writeEnd(tenantId)))
+  }
+
+  /** Both or neither: a place given back without the lock would let the same PIN out again. */
+  private async writtenEnd(tx: TenantTransaction, key: SecretKey, end: Unwritten): Promise<void> {
+    if (end.refusedPin !== null) {
+      await lockAccess(tx, key, end.run, end.refusedPin, end.endedAt)
+    }
+
+    await finishRun(tx, end.run, { failure: end.failure }, end.tries, end.endedAt)
   }
 
   /** How it stands, or null where the business has no access to a bank. */
@@ -201,13 +267,14 @@ export class BankFetches implements BeforeApplicationShutdown {
     return access === null
       ? null
       : {
-          running: access.runningUntil !== null && access.runningUntil > this.now(),
+          running: isRunning(access, this.now()),
           locked: isLocked(access, this.now()),
           last:
             access.lastSucceededAt === null
               ? null
               : { at: access.lastSucceededAt.toISOString(), added: access.lastAdded ?? 0 },
           failure: failureOf(access, this.now()),
+          lastTry: isLastTry(access, this.now()),
           balanceDiffers: access.lastBalanceDiffers ?? false,
         }
   }
@@ -223,12 +290,8 @@ export class BankFetches implements BeforeApplicationShutdown {
     }
 
     const now = this.now()
-    const late = this.unwritten.get(identity.tenantId)
 
-    if (late !== undefined) {
-      await this.database.forTenant(identity, (tx) => lockAccess(tx, key, late.run, late.pin, now))
-      this.unwritten.delete(identity.tenantId)
-    }
+    await this.writeEnd(identity.tenantId)
 
     const begun = await this.database.forTenant(identity, async (tx) => {
       const access = await readAccess(tx)
@@ -292,11 +355,12 @@ export class BankFetches implements BeforeApplicationShutdown {
     pin: string,
     startedAt: Date,
   ): Promise<void> {
-    // The place as it was kept last, which is what the end of it is written to.
-    const place = { run: claimed }
+    // The place as it was kept last, which is what the end of it is written to, and what the PIN
+    // has been through by then.
+    const place: Place = { run: claimed, tries: 'kept' }
 
     try {
-      await this.bringIn(identity, access, place, pin, startedAt)
+      await this.bringIn(identity, key, access, place, pin, startedAt)
     } catch (error) {
       if (error instanceof PlaceLost) {
         this.logger.warn('A fetch from a bank lost its place and wrote nothing.')
@@ -315,22 +379,21 @@ export class BankFetches implements BeforeApplicationShutdown {
           (codes.length === 0 ? '.' : ` (${codes.join(', ')}).`),
       )
 
+      const end: Unwritten = {
+        identity,
+        run: place.run,
+        failure,
+        tries: place.tries,
+        refusedPin: lock ? pin : null,
+        endedAt: this.now(),
+      }
+
       try {
-        // Both or neither: a place given back without the lock would let the same PIN out again.
-        await this.database.forTenant(identity, async (tx) => {
-          if (lock) {
-            await lockAccess(tx, key, place.run, pin, this.now())
-          }
-
-          await finishRun(tx, place.run, { failure }, this.now())
-        })
+        await this.database.forTenant(identity, (tx) => this.writtenEnd(tx, key, end))
       } catch {
-        // The login may stay open in the row, and nobody sends this PIN again. Where it was closed
-        // already, the refusal came with the question, and is remembered here.
-        if (lock) {
-          this.unwritten.set(identity.tenantId, { run: place.run, pin })
-        }
-
+        // What stands in the row holds the PIN back at least as much as this end would, but for a
+        // refusal that came with the question.
+        this.unwritten.set(identity.tenantId, end)
         this.logger.error('The end of a fetch from a bank could not be written.')
       }
     }
@@ -338,8 +401,9 @@ export class BankFetches implements BeforeApplicationShutdown {
 
   private async bringIn(
     identity: RequestIdentity,
+    key: SecretKey,
     access: BankAccessRow,
-    place: { run: Run },
+    place: Place,
     pin: string,
     startedAt: Date,
   ): Promise<void> {
@@ -352,7 +416,7 @@ export class BankFetches implements BeforeApplicationShutdown {
     const taken = () => {
       signedIn = true
     }
-    const answer = await this.asked(identity, access, place.run, pin, taken, (maxDays) => {
+    const answer = await this.asked(identity, key, access, place, pin, taken, (maxDays) => {
       const period = fetchFrom({ startDay: access.startDay, lastSuccess, today, maxDays })
 
       if (period === null) {
@@ -365,14 +429,22 @@ export class BankFetches implements BeforeApplicationShutdown {
     })
 
     if (answer.kind === 'refused') {
-      // Locked for a refusal that does not speak of the PIN: whether the login is good is not clear.
-      const unclear = answer.lock && signedIn && !answer.codes.some((code) => alwaysLock.has(code))
+      // Refused with the question, and not for the PIN as far as the bank says: whether that is good
+      // is not clear.
+      const unclear =
+        signedIn &&
+        (answer.lock || place.tries === 'one_more') &&
+        !answer.codes.some((code) => alwaysLock.has(code))
 
       throw new FetchFailed(unclear ? 'failed' : 'refused', answer.codes, answer.lock)
     }
 
     if (answer.kind === 'unreadable') {
       throw new FetchFailed('unreadable', [], answer.lock)
+    }
+
+    if (answer.kind === 'unclear') {
+      throw new FetchFailed('failed')
     }
 
     if (answer.kind !== 'documents') {
@@ -430,6 +502,7 @@ export class BankFetches implements BeforeApplicationShutdown {
           // One that does not fit is enough; none that could be told leaves it as it was.
           balanceDiffers: fits.includes(false) ? true : fits.includes(true) ? false : null,
         } satisfies RunResult,
+        place.tries,
         this.now(),
       )
 
@@ -444,40 +517,69 @@ export class BankFetches implements BeforeApplicationShutdown {
    * Asks the bank, without a transaction open. Waited for to its very end,
    * also past the time the bank has: the place is given back with what became
    * of the login and not before.
+   *
+   * Where the last try was unclear, the bank is asked without the PIN first
+   * whether it is there. One that is down for hours would otherwise get the
+   * second and last try, and lock a business whose PIN is good.
    */
-  private asked(
+  private async asked(
     identity: RequestIdentity,
+    key: SecretKey,
     access: BankAccessRow,
-    run: Run,
+    place: Place,
     pin: string,
     taken: () => void,
     from: (maxDays: number | null) => IsoDate,
-  ): Promise<Answer> {
+  ): Promise<Asked['answer']> {
     const { bankMs, messageMs } = this.limits
+    const { run } = place
+    const { url, bankCode, login, iban } = access
+    const { productId } = this.fetching
+    const deadline = performance.now() + bankMs
 
-    return askBank(
-      {
-        url: access.url,
-        bankCode: access.bankCode,
-        login: access.login,
-        pin,
-        iban: access.iban,
-        productId: this.fetching.productId,
-      },
+    if (run.tries > 0 && !(await bankIsThere({ url, bankCode, productId }, deadline, messageMs))) {
+      return { kind: 'unreachable' }
+    }
+
+    // Until it is known what the PIN went through.
+    let barred = false
+
+    place.tries = 'one_more'
+
+    const { answer, tries } = await askBank(
+      { url, bankCode, login, pin, iban, productId },
       from,
-      performance.now() + bankMs,
+      deadline,
       messageMs,
-      async () => {
-        taken()
+      {
+        opening: async () => {
+          // An error too bars it: what is not written down is not sent.
+          barred = true
+          barred = !(await this.database.forTenant(identity, (tx) => openLogin(tx, key, run, pin)))
 
-        try {
-          await this.database.forTenant(identity, (tx) => closeLogin(tx, run))
-        } catch {
-          // It stays open then until the bank has answered, which is the safe side.
-          this.logger.warn('That a bank took a login could not be written.')
-        }
+          return !barred
+        },
+        accepted: async () => {
+          taken()
+
+          try {
+            await this.database.forTenant(identity, (tx) => closeLogin(tx, run))
+          } catch {
+            // It stays open then until the bank has answered, which is the safe side.
+            this.logger.warn('That a bank took a login could not be written.')
+          }
+        },
       },
     )
+
+    place.tries = tries
+
+    // Nothing about the bank then: it was not asked.
+    if (barred) {
+      throw new FetchFailed('failed')
+    }
+
+    return answer
   }
 
   /** Everything the documents have to be before one of them is kept. */

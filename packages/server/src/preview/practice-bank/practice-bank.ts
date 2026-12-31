@@ -39,9 +39,14 @@ import { statementOf } from './statements.js'
  * Where in a fetch something happens: at the first login, which gets the
  * number of the system, at a question for the accounts, at the
  * second login, at the question for the transactions, or at the question for
- * the next part of them.
+ * the next part of them. `end` is where a customer signs off, which happens
+ * behind each of the two logins. `anonymous` is the login of somebody who is
+ * no customer and asks no more than whether the bank is there.
  */
-export type Moment = 'first' | 'accounts' | 'second' | 'order' | 'next'
+export type Moment = 'anonymous' | 'first' | 'accounts' | 'second' | 'order' | 'next' | 'end'
+
+/** The moments a PIN comes with, in the order of a fetch. */
+const withPin: readonly Moment[] = ['first', 'accounts', 'second', 'order', 'next']
 
 export interface Play {
   /** The transactions, one list for each document. */
@@ -68,6 +73,8 @@ export interface Play {
   readonly accountIban: string | null
   /** Refuses with these codes, as it does with 9942 where the PIN is wrong. */
   readonly refuses: { readonly at: Moment; readonly codes: readonly number[] } | null
+  /** From when on in a fetch it looks at the PIN. Until then it takes any. */
+  readonly looksAtPinFrom: 'first' | 'accounts' | 'second' | 'order'
   /** Writes the PIN into the sentence of a refusal. */
   readonly repeatsPin: boolean
   /** Asks for an approval with a code, 30 unless told otherwise, with the segment that belongs to it or without. */
@@ -77,11 +84,11 @@ export interface Play {
     readonly code?: number
   } | null
   /** Takes the message and never answers. */
-  readonly silentAt: Moment | null
+  readonly silentAt: Moment | 'every' | null
   /** Answers with a page of the web. */
-  readonly maintenanceAt: Moment | null
+  readonly maintenanceAt: Moment | 'every' | null
   /** Answers with nothing, as if that were fine. */
-  readonly emptyAt: Moment | null
+  readonly emptyAt: Moment | 'every' | null
   /** How long it takes before it answers the question for the transactions. */
   readonly waitsMs: number
   /** Answers with these segments instead, under any status, and on request breaks off halfway. */
@@ -111,6 +118,7 @@ export const plainPlay: Play = {
   camtAnywhere: true,
   accountIban: null,
   refuses: null,
+  looksAtPinFrom: 'first',
   repeatsPin: false,
   wantsApproval: null,
   silentAt: null,
@@ -130,7 +138,8 @@ export const practiceCases: Readonly<Record<string, Partial<Play>>> = {
   fine: {},
   slow: { waitsMs: 20_000 },
   silent: { silentAt: 'first' },
-  maintenance: { maintenanceAt: 'first' },
+  silent_order: { silentAt: 'order' },
+  maintenance: { maintenanceAt: 'every' },
   approval: { wantsApproval: { at: 'first', named: true } },
   refused_order: { refuses: { at: 'order', codes: [9210] } },
   unreadable: { nonsense: '<html><body>Kein Kontoauszug</body></html>' },
@@ -148,8 +157,14 @@ export const practiceCases: Readonly<Record<string, Partial<Play>>> = {
 
 export interface PracticeBank {
   readonly address: string
-  /** How often somebody signed in, refused or not. */
+  /** How often a customer signed in, refused or not. */
   readonly logins: number
+  /** How often somebody asked who is no customer. */
+  readonly anonymous: number
+  /** How many messages came from a customer, each of them with a PIN. */
+  readonly messages: number
+  /** How many messages had a wrong PIN by the time it looked at it, whatever it said to them. */
+  readonly wrongPins: number
   /** What was asked for, one after the other. */
   readonly segments: readonly string[]
   /** From which day on the transactions were asked for last. */
@@ -165,11 +180,15 @@ export interface PracticeBank {
 export const practiceIban = 'DE02120300000000202051'
 export const practiceLogin = 'probe-0815'
 
+/** What the format has for somebody who is no customer. */
+const nobody = '9999999999'
+
 const known = new Set(['HKIDN', 'HKVVB', 'HKSYN', 'HKTAN', 'HKSPA', 'HKCAZ', 'HKEND'])
 
 interface Dialog {
   readonly id: string
   readonly first: boolean
+  readonly anonymous: boolean
   lastNumber: number
   /** What of the transactions is still to come. */
   rest: { readonly mark: string; readonly parts: readonly (readonly Uint8Array[])[] } | null
@@ -214,6 +233,9 @@ export async function startPracticeBank(options: {
 }): Promise<PracticeBank> {
   let played: Play = plainPlay
   let logins = 0
+  let anonymous = 0
+  let wrongPins = 0
+  let messages = 0
   let lastFrom: string | null = null
   let sent: readonly Uint8Array[] = []
   const segments: string[] = []
@@ -388,8 +410,11 @@ export async function startPracticeBank(options: {
     const asked = message.orders.map((order) => order.id)
     const login = message.orders.find((order) => order.id === 'HKIDN')
 
+    const unknown = message.user === '' && plain(login?.elements[1]) === nobody
+
     segments.push(...asked.filter((id) => id.startsWith('HK')))
-    logins += login === undefined ? 0 : 1
+    logins += login === undefined || unknown ? 0 : 1
+    anonymous += unknown ? 1 : 0
 
     let dialog = dialogs.get(message.dialog)
 
@@ -397,6 +422,7 @@ export async function startPracticeBank(options: {
       dialog = {
         id: `UE${randomBytes(8).toString('hex')}`,
         first: asked.includes('HKSYN'),
+        anonymous: unknown,
         lastNumber: 0,
         rest: null,
       }
@@ -438,16 +464,30 @@ export async function startPracticeBank(options: {
     const order = message.orders.find(({ id }) => id === 'HKSPA' || id === 'HKCAZ')
     const moment: Moment | null =
       login !== undefined
-        ? dialog.first
-          ? 'first'
-          : 'second'
+        ? dialog.anonymous
+          ? 'anonymous'
+          : dialog.first
+            ? 'first'
+            : 'second'
         : order?.id === 'HKSPA'
           ? 'accounts'
           : order?.id === 'HKCAZ'
             ? plain(order.elements[6]) === ''
               ? 'order'
               : 'next'
-            : null
+            : asked.includes('HKEND') && !dialog.anonymous
+              ? 'end'
+              : null
+
+    const now = (when: Moment | 'every' | null) => when === 'every' || (when ?? '') === moment
+    // Nobody looks at it for the first time where somebody signs off.
+    const looks =
+      !dialog.anonymous &&
+      Math.max(0, withPin.indexOf(moment ?? 'first')) >= withPin.indexOf(played.looksAtPinFrom)
+    const wrongPin = looks && message.pin !== options.pin
+
+    wrongPins += wrongPin ? 1 : 0
+    messages += dialog.anonymous ? 0 : 1
 
     if (moment !== null) {
       const held = holds.get(moment)
@@ -462,27 +502,27 @@ export async function startPracticeBank(options: {
         // Not what keeps the bank from ending.
         await waited(played.waitsMs, undefined, { ref: false })
       }
-
-      if (played.silentAt === moment) {
-        return 'silence'
-      }
-
-      if (played.maintenanceAt === moment) {
-        return 'maintenance'
-      }
-
-      if (played.emptyAt === moment) {
-        return 'empty'
-      }
-
-      if (played.instead?.at === moment) {
-        const { segments: said, status, cut = false } = played.instead
-
-        return { text: writeMessage(envelope, said), status, cut }
-      }
     }
 
-    if (message.user !== practiceLogin || message.pin !== options.pin) {
+    if (now(played.silentAt)) {
+      return 'silence'
+    }
+
+    if (now(played.maintenanceAt)) {
+      return 'maintenance'
+    }
+
+    if (now(played.emptyAt)) {
+      return 'empty'
+    }
+
+    if (moment !== null && played.instead?.at === moment) {
+      const { segments: said, status, cut = false } = played.instead
+
+      return { text: writeMessage(envelope, said), status, cut }
+    }
+
+    if ((!dialog.anonymous && message.user !== practiceLogin) || wrongPin) {
       return end(...refusal([9800, 9942], message.pin))
     }
 
@@ -508,12 +548,25 @@ export async function startPracticeBank(options: {
       )
     }
 
+    if (dialog.anonymous && login !== undefined) {
+      return writeMessage(envelope, [
+        aboutMessage(fine),
+        aboutOrder(login.number, done),
+        ...bankParameters(login.number, played.maxDays, played.camtAnywhere),
+      ])
+    }
+
     if (login !== undefined) {
       return writeMessage(envelope, signIn(message))
     }
 
     if (asked.includes('HKEND')) {
       return end(fine, { code: 100, text: 'Dialog beendet.' })
+    }
+
+    // Somebody who is no customer has no accounts either.
+    if (dialog.anonymous) {
+      return end(...refusal([9800], ''))
     }
 
     if (order?.id === 'HKCAZ') {
@@ -621,6 +674,15 @@ export async function startPracticeBank(options: {
     address: `http://127.0.0.1:${String((server.address() as AddressInfo).port)}/`,
     get logins() {
       return logins
+    },
+    get anonymous() {
+      return anonymous
+    },
+    get messages() {
+      return messages
+    },
+    get wrongPins() {
+      return wrongPins
     },
     get segments() {
       return [...segments]

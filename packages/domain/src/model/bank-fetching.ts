@@ -10,7 +10,9 @@ export type BankFetchFailure =
   | 'approval'
   | 'no_camt'
   | 'no_account'
+  /** Nothing that counts went out, or the bank had answered the question by then. */
   | 'unreachable'
+  /** The PIN went out, and what became of it nobody knows. */
   | 'no_answer'
   | 'unreadable'
   | 'failed'
@@ -28,6 +30,11 @@ const unchanged = 'Deine Umsätze sind unverändert.'
 const notAgain = 'Zur Sicherheit versucht OpenGewerk es mit dieser PIN nicht noch einmal.'
 const readInstead = 'Bitte lies solange einen Kontoauszug ein.'
 const later = 'Bitte versuche es später noch einmal.'
+const laterOrReadIn =
+  'Bitte versuche es später noch einmal oder lies solange einen Kontoauszug ein.'
+const lastTryWarning =
+  'Achtung: Kommt nach der nächsten Anmeldung keine klare Antwort, ' +
+  'sperrt OpenGewerk den Abruf zur Sicherheit.'
 
 export const bankFetchSentences: Readonly<Record<BankFetchNote, BankFetchSentences>> = {
   running: {
@@ -41,7 +48,7 @@ export const bankFetchSentences: Readonly<Record<BankFetchNote, BankFetchSentenc
     advice: readInstead,
   },
   locked_unclear: {
-    said: `Es ist unklar, ob die Bank die Anmeldung angenommen hat. ${notAgain} ${unchanged}`,
+    said: `Es ist unklar, ob die Bank deine PIN angenommen hat. ${notAgain} ${unchanged}`,
     advice: readInstead,
   },
   refused: { said: `Die Bank hat den Abruf abgelehnt. ${unchanged}`, advice: readInstead },
@@ -90,3 +97,18 @@ export function bankFetchNote(
 /** Whether a click would bring nothing, so that there is none to make. */
 export const bankFetchBarred = (note: BankFetchNote | null): boolean =>
   note === 'locked' || note === 'locked_unclear' || note === 'no_camt'
+
+/**
+ * What to do now, or null where there is nothing to say. With `lastTry` an
+ * answer was missing once, and the next time locks: that is told with
+ * whatever else there is, because the last fetch may have ended otherwise
+ * since. A bank may stay silent for good to the question whether it is there,
+ * so there is another way than trying again.
+ */
+export function bankFetchAdvice(note: BankFetchNote, lastTry: boolean): string | null {
+  const { advice } = bankFetchSentences[note]
+
+  return !lastTry || note === 'running' || bankFetchBarred(note)
+    ? advice
+    : `${advice === later ? laterOrReadIn : (advice ?? '')} ${lastTryWarning}`.trim()
+}

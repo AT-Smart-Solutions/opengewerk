@@ -13,6 +13,7 @@ import {
   type PracticeBank,
   practiceCases,
   practiceIban,
+  plainPlay,
   practiceLogin,
   startPracticeBank,
 } from './practice-bank.js'
@@ -189,6 +190,7 @@ describe('the practice bank', () => {
       'fine',
       'slow',
       'silent',
+      'silent_order',
       'maintenance',
       'approval',
       'refused_order',
@@ -211,6 +213,65 @@ describe('the practice bank', () => {
     }
 
     expect((await fetched({})).answer.rawDocuments).toHaveLength(1)
+  })
+
+  it('takes somebody who is no customer, and tells no more than its parameters', async () => {
+    const ask = async (change: Partial<Play> = {}) => {
+      bank.play({ refuses: null, ...change })
+
+      const client = new FinTSClient(
+        FinTSConfig.forFirstTimeUse('UEBUNG', '1', bank.address, practiceBankCode),
+      )
+
+      return client.synchronize()
+    }
+    const answer = await ask()
+
+    expect(answer.success).toBe(true)
+    expect(answer.bankingInformation?.bpd).toBeDefined()
+    expect(answer.bankingInformation?.upd).toBeUndefined()
+    expect(bank).toMatchObject({ anonymous: 1, logins: 0, wrongPins: 0 })
+    expect(bank.segments).toEqual(['HKIDN', 'HKVVB', 'HKEND'])
+
+    // It may also not have it, which is an answer as well.
+    const refused = await ask({ refuses: { at: 'anonymous', codes: [9800] } })
+
+    expect(refused.bankAnswers.map(({ code }) => code)).toEqual([9800])
+    expect(bank).toMatchObject({ anonymous: 2, logins: 0 })
+  })
+
+  it('counts what came with a wrong PIN from when on it looks at it, also where it says nothing', async () => {
+    const wrong = async (change: Partial<Play>) => {
+      const before = bank.wrongPins
+
+      bank.play({ ...plainPlay, documents: [[paid]], ...change })
+
+      const config = FinTSConfig.forFirstTimeUse(
+        'UEBUNG',
+        '1',
+        bank.address,
+        practiceBankCode,
+        practiceLogin,
+        'falsch',
+      )
+      const client = new FinTSClient(config)
+
+      await client.synchronize()
+
+      const account = config.bankingInformation.upd?.bankAccounts[0]
+
+      if (account !== undefined) {
+        await client.getAccountStatements(account, new Date('2026-12-15T00:00:00Z'))
+      }
+
+      return bank.wrongPins - before
+    }
+
+    for (const looksAtPinFrom of ['first', 'second', 'order'] as const) {
+      expect([looksAtPinFrom, await wrong({ looksAtPinFrom })]).toEqual([looksAtPinFrom, 1])
+    }
+
+    expect(await wrong({ emptyAt: 'first' })).toBe(1)
   })
 
   it('may take its time over the transactions, and ends all the same', async () => {

@@ -323,8 +323,8 @@ describe('an installation', () => {
     expect(contacts()).toBe(0)
   })
 
-  // Before `main.ts` hands it in, `signs in again with each click where no answer came` in
-  // `bank-fetch.test.ts` has to be turned around: a real bank may lock the account over it.
+  // The step that hands it in (#1462) also has to bring a way to type in another PIN, which is the
+  // only way out of a lock.
   it('hands in nothing that would switch it on', () => {
     const source = (file: string) => readFileSync(new URL(file, import.meta.url), 'utf8')
 
@@ -453,9 +453,9 @@ describe('the PIN', () => {
     ['with no CAMT', { camt: false }, 'no_camt'],
     ['with no CAMT anywhere', { camtAnywhere: false }, 'no_camt'],
     ['with an account nobody asked for', { accountIban: 'DE89370400440532013000' }, 'no_account'],
-    ['with silence', { silentAt: 'second' }, 'unreachable'],
-    ['with nothing', { emptyAt: 'second' }, 'unreachable'],
-    ['with a page of the web', { maintenanceAt: 'first' }, 'unreachable'],
+    ['with silence', { silentAt: 'second' }, 'no_answer'],
+    ['with nothing', { emptyAt: 'second' }, 'no_answer'],
+    ['with a page of the web', { maintenanceAt: 'first' }, 'no_answer'],
     [
       'with a login nobody can read',
       {

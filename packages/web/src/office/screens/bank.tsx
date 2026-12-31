@@ -1,5 +1,6 @@
 import {
   addDays,
+  bankFetchAdvice,
   bankFetchBarred,
   type BankFetchNote,
   bankFetchNote,
@@ -159,7 +160,7 @@ function Fetched({
 }) {
   const { last, running } = fetching
   const [tone, icon] = note === null ? [] : fetchLooks[note]
-  const sentences = note === null ? null : bankFetchSentences[note]
+  const said = note === null ? null : bankFetchSentences[note].said
 
   return (
     <div aria-live="polite" className="flex flex-col gap-2.5">
@@ -173,10 +174,12 @@ function Fetched({
           </>
         )}
       </p>
-      {sentences === null ? null : (
+      {note === null ? null : (
         <NoteBox tone={tone} icon={icon}>
           <span id={noteId}>
-            {[sentences.said, advised ? sentences.advice : null].filter(Boolean).join(' ')}
+            {[said, advised ? bankFetchAdvice(note, fetching.lastTry) : null]
+              .filter(Boolean)
+              .join(' ')}
           </span>
         </NoteBox>
       )}
@@ -191,11 +194,11 @@ function Fetched({
 }
 
 /**
- * Longer than any fetch may take, which is twelve and a half minutes: two and
- * a half at the bank and ten to check the documents. After that only what the
- * server says counts.
+ * Longer than any fetch may take: two and a half minutes at the bank, ten to
+ * check the documents, and the last of them may begin within those and take
+ * nearly five more. After that only what the server says counts.
  */
-const ownFetchMs = 15 * 60_000
+const ownFetchMs = 20 * 60_000
 
 export function BankScreen() {
   const mayRead = useMay('journal.read')

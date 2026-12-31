@@ -1,4 +1,6 @@
 import { readdirSync, readFileSync } from 'node:fs'
+import { createServer } from 'node:http'
+import type { AddressInfo } from 'node:net'
 import { join, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -23,7 +25,7 @@ import {
 } from '../../preview/practice-bank/practice-bank.js'
 import { statementOf } from '../../preview/practice-bank/statements.js'
 import type { CamtEntry } from '../test-camt.js'
-import { type Answer, askBank } from './fints.js'
+import { alwaysLock, type Answer, askBank, type Asked, bankIsThere, type Steps } from './fints.js'
 
 /** What comes out of the connection to a bank, for everything a bank may say. */
 
@@ -55,18 +57,18 @@ beforeEach(() => {
 
 const logins = () => bank.logins - before
 
-function ask(
-  play: Partial<Play> = {},
-  change: {
-    pin?: string
-    url?: string
-    iban?: string
-    from?: (maxDays: number | null) => IsoDate
-    bankMs?: number
-    waitMs?: number
-    accepted?: () => Promise<void>
-  } = {},
-): Promise<Answer> {
+interface Change {
+  pin?: string
+  url?: string
+  iban?: string
+  from?: (maxDays: number | null) => IsoDate
+  bankMs?: number
+  waitMs?: number
+  steps?: Partial<Steps>
+}
+
+/** What the bank answered and what that does to the count of unclear tries. */
+function askedFor(play: Partial<Play> = {}, change: Change = {}): Promise<Asked> {
   bank.play(play)
 
   return askBank(
@@ -81,9 +83,16 @@ function ask(
     change.from ?? (() => '2026-12-15' as IsoDate),
     performance.now() + (change.bankMs ?? 60_000),
     change.waitMs ?? 5_000,
-    change.accepted,
+    {
+      opening: () => Promise.resolve(true),
+      accepted: () => Promise.resolve(),
+      ...change.steps,
+    },
   )
 }
+
+const ask = async (play: Partial<Play> = {}, change: Change = {}): Promise<Answer> =>
+  (await askedFor(play, change)).answer
 
 const refusedAt = (at: Moment, ...codes: readonly number[]) => ask({ refuses: { at, codes } })
 
@@ -151,14 +160,13 @@ describe('a bank that answers', () => {
 })
 
 describe('a bank that refuses', () => {
-  it.each([9942, 9910, 9930, 9931, 3938])(
+  it.each([...alwaysLock])(
     'locks with %i, alone and with the end of the dialog, at every place',
     async (code) => {
       for (const at of ['first', 'accounts', 'second', 'order'] as const) {
         for (const codes of [[code], [9800, code]]) {
           const answer = await refusedAt(at, ...codes)
 
-          // 3938 alone is no error to the library, which goes on: then more codes follow.
           expect([at, codes, answer]).toEqual([
             at,
             codes,
@@ -168,6 +176,13 @@ describe('a bank that refuses', () => {
       }
     },
   )
+
+  it('knows each code that speaks of the PIN, a signature with it or a lock', () => {
+    expect([...alwaysLock].sort()).toEqual([
+      3916, 3918, 3931, 3932, 3938, 9030, 9040, 9330, 9340, 9350, 9360, 9910, 9930, 9931, 9941,
+      9942,
+    ])
+  })
 
   it('locks with any error at the first login, and asks no second time', async () => {
     expect(await refusedAt('first', 9010)).toEqual({ kind: 'refused', lock: true, codes: [9010] })
@@ -271,7 +286,11 @@ describe('a bank that does not give what was asked for', () => {
   it('may break off between two parts, and then there is none of them', async () => {
     const two = { documents: [[paid], [fee]], parts: 2 }
 
-    expect(await ask({ ...two, maintenanceAt: 'next' })).toEqual({ kind: 'unreachable' })
+    // The question was answered by then, and with it the PIN: nothing is unclear about that.
+    expect(await askedFor({ ...two, maintenanceAt: 'next' })).toEqual({
+      answer: { kind: 'unreachable' },
+      tries: 'cleared',
+    })
     bank.play({ maintenanceAt: null })
     expect(await ask({ ...two, refuses: { at: 'next', codes: [9210] } })).toMatchObject({
       kind: 'refused',
@@ -289,7 +308,7 @@ describe('a bank that does not give what was asked for', () => {
 
   it('may answer with nothing at all, or be nowhere', async () => {
     for (const at of ['first', 'second', 'order'] as const) {
-      expect([at, await ask({ emptyAt: at })]).toEqual([at, { kind: 'unreachable' }])
+      expect([at, await ask({ emptyAt: at })]).toEqual([at, { kind: 'no_answer' }])
     }
 
     // A port that was free a moment ago. The first ports Node refuses by itself.
@@ -314,12 +333,12 @@ describe('a bank that does not give what was asked for', () => {
 
   it('may not answer at any step, or with an error that is no message', async () => {
     for (const at of ['first', 'second', 'order'] as const) {
-      expect(await ask({ silentAt: at }, { waitMs: 200 })).toEqual({ kind: 'unreachable' })
+      expect(await ask({ silentAt: at }, { waitMs: 200 })).toEqual({ kind: 'no_answer' })
       bank.play({ silentAt: null })
 
       for (const status of [302, 404, 500, 503]) {
         expect(await ask({ instead: { at, status, segments: [] } })).toEqual({
-          kind: 'unreachable',
+          kind: 'no_answer',
         })
       }
 
@@ -410,7 +429,7 @@ describe('a login whose outcome is not clear', () => {
 
   it('does not lock with a page of the web, which says nothing about a login', async () => {
     for (const at of ['first', 'second', 'order'] as const) {
-      expect(await ask({ maintenanceAt: at })).toEqual({ kind: 'unreachable' })
+      expect(await ask({ maintenanceAt: at })).toEqual({ kind: 'no_answer' })
     }
   })
 })
@@ -422,10 +441,12 @@ describe('the login before the question', () => {
     const asked: (readonly string[])[] = []
 
     await ask(play, {
-      accepted: () => {
-        asked.push(bank.segments.slice(already))
+      steps: {
+        accepted: () => {
+          asked.push(bank.segments.slice(already))
 
-        return Promise.resolve()
+          return Promise.resolve()
+        },
       },
     })
 
@@ -453,6 +474,277 @@ describe('the login before the question', () => {
       bank.play({ instead: null })
       expect(await acceptedAt({ wantsApproval: { at, named: true } })).toEqual([])
       bank.play({ wantsApproval: null })
+    }
+  })
+})
+
+describe('what a fetch does to the count of unclear tries', () => {
+  const triesAt = async (play: Partial<Play>, change: Change = {}) =>
+    (await askedFor({ ...plainPlay, documents: [[paid]], ...play }, { waitMs: 300, ...change }))
+      .tries
+
+  it('is to clear it once the bank answers the question, and at no other place', async () => {
+    expect(await triesAt({})).toBe('cleared')
+    expect(await triesAt({ documents: [] })).toBe('cleared')
+
+    for (const play of [
+      { refuses: { at: 'order', codes: [9210] } },
+      { wantsApproval: { at: 'order', named: false } },
+      { nonsense: '<html></html>' },
+      { refuses: { at: 'order', codes: [9050, 9210] } },
+    ] as const satisfies readonly Partial<Play>[]) {
+      expect([play, await triesAt(play)]).toEqual([play, 'cleared'])
+    }
+  })
+
+  it('is one more wherever something with the PIN was not answered', async () => {
+    for (const at of ['first', 'accounts', 'second', 'order'] as const) {
+      for (const play of [
+        { silentAt: at },
+        { maintenanceAt: at },
+        { emptyAt: at },
+        { instead: { at, status: 503, segments: [] } },
+        { instead: { at, status: 404, segments: [] } },
+        { instead: { at, status: 302, segments: [] } },
+        { instead: { at, status: 200, segments: [{ id: 'HIBPA', version: 3, content: 'x' }] } },
+      ] satisfies readonly Partial<Play>[]) {
+        const already = bank.messages
+
+        expect([play, await triesAt(play)]).toEqual([play, 'one_more'])
+        // The one left open is the last: the first login, the accounts, signing off, the second, the order.
+        expect([play, bank.messages - already]).toEqual([
+          play,
+          { first: 1, accounts: 2, second: 4, order: 5 }[at],
+        ])
+      }
+    }
+  })
+
+  it('is one more where the question is refused with a code that may be about the PIN', async () => {
+    // Processing not possible, partly wrong, whatever else, and one of them beside a harmless one.
+    for (const codes of [[9010], [9050], [9380], [9999], [9010, 9210]]) {
+      const already = bank.messages
+
+      expect([codes, await askedFor({ ...plainPlay, refuses: { at: 'order', codes } })]).toEqual([
+        codes,
+        {
+          answer: {
+            kind: 'refused',
+            lock: false,
+            codes: expect.arrayContaining(codes) as number[],
+          },
+          tries: 'one_more',
+        },
+      ])
+      expect(bank.messages - already).toBe(5)
+    }
+  })
+
+  it('is none where a bank that took the login does not answer who signs off', async () => {
+    const quiet = [
+      { silentAt: 'end' },
+      { emptyAt: 'end' },
+      { maintenanceAt: 'end' },
+    ] as const satisfies readonly Partial<Play>[]
+
+    for (const play of quiet) {
+      expect([play, await triesAt(play)]).toEqual([play, 'cleared'])
+      expect([play, await triesAt({ ...play, accountIban: 'DE89370400440532013000' })]).toEqual([
+        play,
+        'kept',
+      ])
+      expect([play, await triesAt({ ...play, camt: false })]).toEqual([play, 'kept'])
+
+      // One that did not say so is not signed off from: nothing with the PIN is left open there.
+      const already = bank.messages
+
+      expect([
+        play,
+        await triesAt({ ...play, wantsApproval: { at: 'first', named: false } }),
+        bank.messages - already,
+      ]).toEqual([play, 'kept', 1])
+    }
+
+    // The answer stays what it was: the documents, or that the account is not known.
+    expect((await ask({ ...plainPlay, documents: [[paid]], emptyAt: 'end' })).kind).toBe(
+      'documents',
+    )
+    expect((await ask({ accountIban: 'DE89370400440532013000' })).kind).toBe('no_account')
+  })
+
+  it('is none where nothing went out', async () => {
+    const gone = await startPracticeBank({ pin })
+
+    await gone.stop()
+
+    for (const change of [
+      { url: gone.address },
+      { url: 'https://127.0.0.1:9/' },
+      { bankMs: 0 },
+      { steps: { opening: () => Promise.resolve(false) } },
+      { steps: { opening: () => Promise.reject(new Error('The database is gone.')) } },
+    ] satisfies readonly Change[]) {
+      expect(await askedFor({}, change)).toEqual({
+        answer: { kind: 'unreachable' },
+        tries: 'kept',
+      })
+    }
+
+    expect(logins()).toBe(0)
+  })
+
+  it('is none where the bank was clear and did not come to the question', async () => {
+    for (const play of [
+      { refuses: { at: 'first', codes: [9075] } },
+      { refuses: { at: 'second', codes: [9075] } },
+      { wantsApproval: { at: 'first', named: true } },
+      { wantsApproval: { at: 'first', named: false, code: 3955 } },
+      { wantsApproval: { at: 'second', named: true, code: 3955 } },
+      { camt: false },
+      { accountIban: 'DE89370400440532013000' },
+    ] as const satisfies readonly Partial<Play>[]) {
+      expect([play, await triesAt(play)]).toEqual([play, 'kept'])
+    }
+  })
+
+  it('is one more where the login was answered without a sign that it was taken', async () => {
+    // A warning about the user nobody here knows, alone and beside a login that seems fine.
+    // Nothing more goes out then, not even to sign off.
+    for (const [at, messages] of [
+      ['first', 1],
+      ['second', 4],
+    ] as const) {
+      for (const codes of [[3999], [3920, 3999], [20, 3917], [10]]) {
+        const segments = [aboutMessage(...codes.map((code) => ({ code, text: 'Hinweis' })))]
+        const already = bank.messages
+        const said = await askedFor({ instead: { at, status: 200, segments } })
+
+        expect([at, codes, said, bank.messages - already]).toEqual([
+          at,
+          codes,
+          { answer: { kind: 'unclear' }, tries: 'one_more' },
+          messages,
+        ])
+      }
+    }
+  })
+
+  it('is written down before the PIN goes out, once', async () => {
+    const already = bank.logins
+    const seen: number[] = []
+
+    await triesAt(
+      {},
+      {
+        steps: {
+          opening: () => {
+            seen.push(bank.logins - already)
+
+            return Promise.resolve(true)
+          },
+        },
+      },
+    )
+    expect(seen).toEqual([0])
+  })
+})
+
+describe('a code that says the PIN is good for nothing', () => {
+  it.each([...alwaysLock])('ends the fetch, and nothing more goes out after %i', async (code) => {
+    for (const [at, before] of [
+      ['first', ['HKIDN', 'HKVVB', 'HKSYN']],
+      ['second', ['HKIDN', 'HKVVB']],
+    ] as const) {
+      const already = bank.segments.length
+
+      await refusedAt(at, code)
+      expect(bank.segments.slice(already).slice(-before.length)).toEqual(before)
+    }
+
+    const already = bank.segments.length
+
+    await refusedAt('order', code)
+    expect(bank.segments.slice(already).at(-1)).toBe('HKCAZ')
+  })
+})
+
+describe('the question whether a bank is there', () => {
+  const access = () => ({ url: bank.address, bankCode: practiceBankCode, productId: 'UEBUNG' })
+  const there = (play: Partial<Play> = {}, waitMs = 300) => {
+    bank.play(play)
+
+    return bankIsThere(access(), performance.now() + 5_000, waitMs)
+  }
+
+  it('is answered by any message of a bank, and by nothing else', async () => {
+    expect(await there()).toBe(true)
+    expect(await there({ refuses: { at: 'anonymous', codes: [9800, 9942] } })).toBe(true)
+    bank.play({ refuses: null })
+
+    const segments = [{ id: 'HIBPA', version: 3, content: 'x' }]
+
+    expect(await there({ instead: { at: 'anonymous', status: 200, segments } })).toBe(true)
+    bank.play({ instead: null })
+
+    for (const play of [
+      { silentAt: 'anonymous' },
+      { maintenanceAt: 'every' },
+      { emptyAt: 'anonymous' },
+      { instead: { at: 'anonymous', status: 503, segments: [] } },
+    ] as const satisfies readonly Partial<Play>[]) {
+      expect([play, await there({ ...plainPlay, ...play })]).toEqual([play, false])
+    }
+
+    expect(await bankIsThere({ ...access(), url: 'http://127.0.0.1:1/' }, 1e9, 300)).toBe(false)
+    expect(await bankIsThere(access(), 0, 300)).toBe(false)
+  })
+
+  it('names neither the PIN nor the login, and asks for nothing', async () => {
+    const sent: string[] = []
+    const listening = createServer((request, response) => {
+      const chunks: Buffer[] = []
+
+      request.on('data', (chunk: Buffer) => chunks.push(chunk))
+      request.on('end', () => {
+        const body = Buffer.concat(chunks)
+
+        sent.push(Buffer.from(body.toString(), 'base64').toString('latin1'))
+        void fetch(bank.address, { method: 'POST', body })
+          .then((answer) => answer.text())
+          .then((text) => response.end(text))
+      })
+    })
+
+    await new Promise<void>((resolve) => {
+      listening.listen(0, '127.0.0.1', resolve)
+    })
+
+    const { port } = listening.address() as AddressInfo
+    const url = `http://127.0.0.1:${String(port)}/`
+    const already = bank.segments.length
+
+    // As after a fetch in the same process, whose number of the system must not come along.
+    await ask({}, { url })
+    expect(sent.join('\n')).toContain(practiceLogin)
+    expect(sent.join('\n')).toContain(pin)
+    expect(sent.join('\n')).toMatch(/UEBUNG[0-9a-f]{16}/)
+    sent.length = 0
+
+    const asked = bank.segments.length
+    const anonymous = bank.anonymous
+
+    expect(await bankIsThere({ ...access(), url }, performance.now() + 5_000, 5_000)).toBe(true)
+    listening.close()
+    expect(bank.segments.slice(asked)).toEqual(['HKIDN', 'HKVVB', 'HKEND'])
+    expect(bank.anonymous - anonymous).toBe(1)
+    expect(asked).toBeGreaterThan(already)
+    expect(sent).toHaveLength(2)
+
+    for (const message of sent) {
+      expect(message).toMatch(/^HNHBK/)
+      expect(message).not.toMatch(/HNSHK|HNSHA|HNVSD|UEBUNG[0-9a-f]{16}/)
+      expect(message).not.toContain(practiceLogin)
+      expect(message).not.toContain(pin)
     }
   })
 })

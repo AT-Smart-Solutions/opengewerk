@@ -300,6 +300,7 @@ describe('a click', () => {
       locked: false,
       last: null,
       failure: null,
+      lastTry: false,
       balanceDiffers: false,
     })
     expect(await fetched()).toEqual({
@@ -307,6 +308,7 @@ describe('a click', () => {
       locked: false,
       last: { at: atNoon.toISOString(), added: 5 },
       failure: null,
+      lastTry: false,
       balanceDiffers: false,
     })
 
@@ -852,12 +854,18 @@ describe('a PIN the bank refused', () => {
 })
 
 describe('a fetch that brings nothing', () => {
-  const ended = (failure: FetchFailure) => ({ running: false, locked: false, failure, last: null })
+  const ended = (failure: FetchFailure, lastTry = false) => ({
+    running: false,
+    locked: false,
+    failure,
+    last: null,
+    lastTry,
+  })
 
-  it('does not lock where the bank does not answer', async () => {
+  it('does not lock where the bank does not answer once, and warns', async () => {
     limits.messageMs = 200
 
-    expect(await fetched({ silentAt: 'first' })).toMatchObject(ended('unreachable'))
+    expect(await fetched({ silentAt: 'first' })).toMatchObject(ended('no_answer', true))
     limits.messageMs = usual.messageMs
     expect(await fetched({ silentAt: null })).toMatchObject({ failure: null, last: { added: 5 } })
   })
@@ -866,13 +874,13 @@ describe('a fetch that brings nothing', () => {
     [
       'is down for maintenance',
       { instead: { at: 'first', status: 503, segments: [] } },
-      'unreachable',
+      'no_answer',
     ],
-    ['shows a page of the web instead', { maintenanceAt: 'first' }, 'unreachable'],
+    ['shows a page of the web instead', { maintenanceAt: 'first' }, 'no_answer'],
     [
       'breaks down at the second login',
       { instead: { at: 'second', status: 500, segments: [] } },
-      'unreachable',
+      'no_answer',
     ],
     [
       'wants an approval at the first login',
@@ -891,7 +899,7 @@ describe('a fetch that brings nothing', () => {
     ],
     ['has no CAMT for the account', { camt: false }, 'no_camt'],
   ])('does no harm and does not lock where the bank %s', async (_, play, failure) => {
-    expect(await fetched(play)).toMatchObject(ended(failure))
+    expect(await fetched(play)).toMatchObject(ended(failure, failure === 'no_answer'))
     expect(await transactions()).toEqual([])
     // And with the same PIN somebody may try once more.
     expect(await fetched({ ...plainPlay, documents: [five()] })).toMatchObject({
@@ -920,7 +928,7 @@ describe('a fetch that brings nothing', () => {
   it('leaves what is there, and what the last success said', async () => {
     await fetched()
     expect(await fetched({ maintenanceAt: 'order' })).toMatchObject({
-      failure: 'unreachable',
+      failure: 'no_answer',
       last: { added: 5 },
     })
     expect(await transactions()).toHaveLength(5)
@@ -1037,15 +1045,15 @@ describe('how a fetch ended, as the page is told', () => {
   const inParts = () => ({ documents: five().map((entry) => [entry]), parts: 2 })
   /** What the bank does, how that ends, whether it locks, and with what a click is answered then. */
   const ends: readonly [string, () => Partial<Play>, FetchFailure | null, RegExp | null][] = [
-    ['says nothing', () => ({ silentAt: 'first' }), 'unreachable', null],
+    ['says nothing', () => ({ silentAt: 'first' }), 'no_answer', null],
     [
       'breaks down',
       () => ({ instead: { at: 'order', status: 500, segments: [] } }),
-      'unreachable',
+      'no_answer',
       null,
     ],
-    ['shows a page of the web', () => ({ maintenanceAt: 'second' }), 'unreachable', null],
-    ['sends nothing', () => ({ emptyAt: 'first' }), 'unreachable', null],
+    ['shows a page of the web', () => ({ maintenanceAt: 'second' }), 'no_answer', null],
+    ['sends nothing', () => ({ emptyAt: 'first' }), 'no_answer', null],
     ['has no CAMT for the account', () => ({ camt: false }), 'no_camt', null],
     ['has no CAMT at all', () => ({ camtAnywhere: false }), 'no_camt', null],
     [
@@ -1089,7 +1097,7 @@ describe('how a fetch ended, as the page is told', () => {
     [
       'refuses a part of the message',
       () => ({ refuses: { at: 'order', codes: [9050] } }),
-      'refused',
+      'failed',
       null,
     ],
     [
@@ -1167,6 +1175,25 @@ describe('how a fetch ended, as the page is told', () => {
       'unreadable',
       null,
     ],
+    [
+      'refuses the order without a reason that is known',
+      () => ({ refuses: { at: 'order', codes: [9010] } }),
+      'failed',
+      null,
+    ],
+    [
+      'refuses the order for the signature',
+      () => ({ refuses: { at: 'order', codes: [9340] } }),
+      'refused',
+      /abgelehnt/,
+    ],
+    ['says nothing of the accounts', () => ({ silentAt: 'accounts' }), 'no_answer', null],
+    [
+      'answers nonsense about the accounts',
+      () => ({ instead: { at: 'accounts', status: 200, segments: nonsense } }),
+      'unreadable',
+      null,
+    ],
     // What the accounts add is not needed.
     [
       'wants an approval it names for the accounts',
@@ -1174,9 +1201,20 @@ describe('how a fetch ended, as the page is told', () => {
       null,
       null,
     ],
-    ['says nothing of the accounts', () => ({ silentAt: 'accounts' }), null, null],
     ['refuses the accounts', () => ({ refuses: { at: 'accounts', codes: [9800] } }), null, null],
   ]
+
+  const unclear = new Set([
+    'says nothing',
+    'breaks down',
+    'shows a page of the web',
+    'sends nothing',
+    'answers the order with nonsense',
+    'refuses a part of the message',
+    'refuses the order without a reason that is known',
+    'says nothing of the accounts',
+    'answers nonsense about the accounts',
+  ])
 
   /** Everything a business has of its bank, row for row. */
   const rows = async () =>
@@ -1192,7 +1230,7 @@ describe('how a fetch ended, as the page is told', () => {
 
   it.each(ends)(
     'is told where the bank %s, and nothing has changed',
-    async (_, play, failure, lock) => {
+    async (what, play, failure, lock) => {
       await fetched()
       await admin.query(
         "update bank_transactions set ignored = true where purpose like '%Kontoführung%'",
@@ -1211,6 +1249,8 @@ describe('how a fetch ended, as the page is told', () => {
         locked: lock !== null,
         last: failure === null ? expect.anything() : { at: atNoon.toISOString(), added: 5 },
         failure,
+        // Wherever the bank left the PIN without an answer, or with one nobody can read.
+        lastTry: unclear.has(what) && lock === null,
         balanceDiffers: false,
       })
 
@@ -1267,26 +1307,6 @@ describe('how a fetch ended, as the page is told', () => {
       await again.close()
     }
   })
-
-  // Known until step 1c: whether the bank refused the PIN nobody knows, and it goes out again.
-  // Turn this around before any bank but the practice bank is asked, see `an installation` in
-  // `bank-fetch-access.test.ts`.
-  it('signs in again with each click where no answer came', async () => {
-    limits.messageMs = 200
-
-    for (const play of [
-      { silentAt: 'first' },
-      { silentAt: null, maintenanceAt: 'first' },
-    ] as const) {
-      const before = bank.logins
-
-      for (let again = 0; again < 3; again += 1) {
-        expect(await fetched(play)).toMatchObject({ locked: false, failure: 'unreachable' })
-      }
-
-      expect(bank.logins - before).toBe(3)
-    }
-  })
 })
 
 describe('a click while another fetch waits for the transactions', () => {
@@ -1314,6 +1334,10 @@ describe('a click while another fetch waits for the transactions', () => {
 })
 
 describe('a fetch nobody wrote the end of', () => {
+  /** What a server takes with it that goes away. */
+  const forget = () => {
+    ;(fetches as unknown as { unwritten: Map<unknown, unknown> }).unwritten.clear()
+  }
   const later = new Date(atNoon.getTime() + 60 * 60_000)
   /** Lets the database take no change of an access, as long as something is done. */
   const without = async (work: () => Promise<void>) => {
@@ -1364,7 +1388,7 @@ describe('a fetch nobody wrote the end of', () => {
   })
 
   it.each(['first', 'second'] as const)(
-    'locks where the database is gone with the %s login open',
+    'locks where the database is gone with the %s login open, and the server after it',
     async (at) => {
       const { reached, release } = bank.hold(at)
 
@@ -1375,6 +1399,7 @@ describe('a fetch nobody wrote the end of', () => {
         await fetches.settled()
       })
       fetches.now = () => later
+      forget()
       expect(await state()).toMatchObject({ running: false, locked: true, failure: 'failed' })
 
       const before = bank.logins
@@ -1388,6 +1413,22 @@ describe('a fetch nobody wrote the end of', () => {
     },
   )
 
+  it('is written late by the server that knows it, once somebody looks', async () => {
+    const { reached, release } = bank.hold('first')
+
+    expect(await click()).toBe(202)
+    await reached
+    await without(async () => {
+      release()
+      await fetches.settled()
+      // The page is read all the same, and says what stands there.
+      expect(await state()).toMatchObject({ running: true })
+    })
+    // The bank had taken the login and answered the question.
+    expect(await state()).toMatchObject({ running: false, locked: false, failure: 'failed' })
+    expect(await fetched()).toMatchObject({ failure: null, last: { added: 5 } })
+  })
+
   it('does not lock where the login was taken before, and brings nothing', async () => {
     const { reached, release } = bank.hold('order')
 
@@ -1397,9 +1438,16 @@ describe('a fetch nobody wrote the end of', () => {
       release()
       await fetches.settled()
     })
+    forget()
     expect(await state()).toMatchObject({ running: true })
     fetches.now = () => later
-    expect(await state()).toMatchObject({ running: false, locked: false, failure: 'failed' })
+    // One more like it and nobody asks again: what the bank said to the question is lost.
+    expect(await state()).toMatchObject({
+      running: false,
+      locked: false,
+      failure: 'failed',
+      lastTry: true,
+    })
     expect(await transactions()).toEqual([])
     expect(await statements()).toEqual([])
     expect(await fetched()).toMatchObject({ failure: null, last: { added: 5 } })

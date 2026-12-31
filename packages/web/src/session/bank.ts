@@ -45,6 +45,8 @@ export interface BankFetching {
   readonly last: { readonly at: string; readonly added: number } | null
   /** How the last one ended, where it brought nothing. */
   readonly failure: BankFetchFailure | null
+  /** The bank left one try without an answer, and is not asked again if it does so once more. */
+  readonly lastTry: boolean
   readonly balanceDiffers: boolean
 }
 

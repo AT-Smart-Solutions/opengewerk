@@ -1274,6 +1274,7 @@ describe('fetching from the bank', () => {
     locked: false,
     last: null,
     failure: null,
+    lastTry: false,
     balanceDiffers: false,
   }
   /** Noon today, whatever today is. */
@@ -1345,6 +1346,10 @@ describe('fetching from the bank', () => {
   const notAgain = 'Zur Sicherheit versucht OpenGewerk es mit dieser PIN nicht noch einmal.'
   const readInstead = 'Bitte lies solange einen Kontoauszug ein.'
   const later = 'Bitte versuche es später noch einmal.'
+  const laterOrReadIn =
+    'Bitte versuche es später noch einmal oder lies solange einen Kontoauszug ein.'
+  const lastTry =
+    'Achtung: Kommt nach der nächsten Anmeldung keine klare Antwort, sperrt OpenGewerk den Abruf zur Sicherheit.'
   const balance =
     'Der Saldo der Bank passt nicht zu den Umsätzen. Vielleicht fehlt einer. Bitte vergleiche mit deinem Kontoauszug.'
   const somebody =
@@ -1356,16 +1361,51 @@ describe('fetching from the bank', () => {
     return [...(place?.children ?? [])].slice(1).map((each) => each.textContent)
   }
   const refusal = `Die Bank hat die Anmeldung abgelehnt. ${notAgain} ${unchanged}`
-  const unclear = `Es ist unklar, ob die Bank die Anmeldung angenommen hat. ${notAgain} ${unchanged}`
+  const unclear = `Es ist unklar, ob die Bank deine PIN angenommen hat. ${notAgain} ${unchanged}`
   const cache = () => new QueryClient({ defaultOptions: { queries: { retry: false } } })
   /** What stands, the sentence, what to do now, and whether there is a click to make. */
   const outcomes: readonly [string, Partial<BankFetching>, string, string, boolean][] = [
     [
-      'no answer',
+      'nobody there',
       { failure: 'unreachable' },
       `Die Bank ist gerade nicht erreichbar. ${unchanged}`,
       later,
       true,
+    ],
+    [
+      'no answer',
+      { failure: 'no_answer', lastTry: true },
+      `Die Bank hat nicht geantwortet. ${unchanged}`,
+      `${laterOrReadIn} ${lastTry}`,
+      true,
+    ],
+    [
+      'nobody there, with one try left',
+      { failure: 'unreachable', lastTry: true },
+      `Die Bank ist gerade nicht erreichbar. ${unchanged}`,
+      `${laterOrReadIn} ${lastTry}`,
+      true,
+    ],
+    [
+      'an approval, with one try left',
+      { failure: 'approval', lastTry: true },
+      'Die Bank verlangt eine Freigabe. Das kann OpenGewerk noch nicht. Der Abruf ist beendet, deine Umsätze sind unverändert.',
+      `${readInstead} ${lastTry}`,
+      true,
+    ],
+    [
+      'any other fault, with one try left',
+      { failure: 'failed', lastTry: true },
+      `Der Abruf hat nicht geklappt. ${unchanged}`,
+      `${laterOrReadIn} ${lastTry}`,
+      true,
+    ],
+    [
+      'no answer once more',
+      { locked: true, failure: 'no_answer' },
+      `Es ist unklar, ob die Bank deine PIN angenommen hat. ${notAgain} ${unchanged}`,
+      readInstead,
+      false,
     ],
     [
       'no CAMT',
@@ -1632,8 +1672,8 @@ describe('fetching from the bank', () => {
 
       failing = 500
       fireEvent.click(click)
-      // Two and a half minutes at the bank and ten for the documents.
-      await act(() => vi.advanceTimersByTimeAsync(12.5 * 60_000))
+      // Two and a half minutes at the bank, ten for the documents and nearly five for the last.
+      await act(() => vi.advanceTimersByTimeAsync(17.5 * 60_000))
       expect(screen.getByRole('button', running)).toBeTruthy()
       await act(() => vi.advanceTimersByTimeAsync(3 * 60_000))
       expect((screen.getByRole('button', button) as HTMLButtonElement).disabled).toBe(false)

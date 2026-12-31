@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
 import {
+  bankFetchAdvice,
   bankFetchBarred,
   type BankFetchFailure,
   bankFetchNote,
@@ -13,9 +14,17 @@ const kinds = [
   'no_camt',
   'no_account',
   'unreachable',
+  'no_answer',
   'unreadable',
   'failed',
 ] as const satisfies readonly BankFetchFailure[]
+
+/** In the order the sentences stand in. */
+const byPlace = (one: string, other: string) => {
+  const all = Object.keys(bankFetchSentences)
+
+  return all.indexOf(one) - all.indexOf(other)
+}
 
 describe('what is said of a fetch', () => {
   it('is nothing where it went well, and its kind where it did not', () => {
@@ -41,6 +50,23 @@ describe('what is said of a fetch', () => {
     )
 
     expect(barred).toEqual(['locked', 'locked_unclear', 'no_camt'])
+  })
+
+  it('warns with whatever there is to say where the next try is the last', () => {
+    const warned = Object.keys(bankFetchSentences).filter((note) =>
+      bankFetchAdvice(note as never, true)?.endsWith(
+        'Achtung: Kommt nach der nächsten Anmeldung keine klare Antwort, ' +
+          'sperrt OpenGewerk den Abruf zur Sicherheit.',
+      ),
+    )
+
+    expect(warned).toEqual(kinds.filter((kind) => kind !== 'no_camt').sort(byPlace))
+    // Trying again is not all there is to do: a bank may never say that it is there.
+    expect(bankFetchAdvice('unreachable', true)).toMatch(/oder lies solange einen Kontoauszug ein/)
+
+    for (const [note, { advice }] of Object.entries(bankFetchSentences)) {
+      expect(bankFetchAdvice(note as never, false)).toBe(advice)
+    }
   })
 
   it('is another sentence for each, which speaks to one person as "du"', () => {

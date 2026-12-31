@@ -12,9 +12,13 @@ import {
   isLocked,
   keepBankPin,
   keepRun,
+  closeLogin,
   lockAccess,
+  openLogin,
+  isLastTry,
   readAccess,
   type Run,
+  type Tries,
 } from './access.js'
 
 /** The access of a business to its bank, with its place for one fetch and its lock. */
@@ -81,6 +85,11 @@ const claimed = async (at = now, until = later(3)): Promise<Run> => {
 
   return run
 }
+const opened = async (run: Run, sent = pin) => {
+  expect(await inside((tx) => openLogin(tx, key, run, sent))).toBe(true)
+
+  return run
+}
 const row = async () => {
   const access = await inside(readAccess)
 
@@ -117,24 +126,25 @@ describe('the place for a fetch', () => {
     const second = await claimed(later(3), later(6))
 
     expect(await inside((tx) => keepRun(tx, first, later(9)))).toBeNull()
-    expect(await inside((tx) => finishRun(tx, first, done, later(4)))).toBe(false)
+    expect(await inside((tx) => finishRun(tx, first, done, 'cleared', later(4)))).toBe(false)
     expect(await row()).toMatchObject({ runningUntil: later(6), lastEndedAt: null })
-    expect(await inside((tx) => finishRun(tx, second, done, later(5)))).toBe(true)
+    expect(await inside((tx) => finishRun(tx, second, done, 'cleared', later(5)))).toBe(true)
   })
 
   it('is not free where nobody knows what became of the login, until there is another PIN', async () => {
     const run = await claimed()
 
+    await opened(run)
     expect(isLocked(await row(), later(2))).toBe(false)
     expect(isLocked(await row(), later(3))).toBe(true)
     expect(await inside((tx) => claimRun(tx, later(60), later(63)))).toBeNull()
     // Whoever had it may still say so: nobody else can have had the place.
-    expect(await inside((tx) => finishRun(tx, run, { failure: 'unreachable' }, later(4)))).toBe(
-      true,
-    )
+    expect(
+      await inside((tx) => finishRun(tx, run, { failure: 'unreachable' }, 'kept', later(4))),
+    ).toBe(true)
     expect(isLocked(await row(), later(60))).toBe(false)
 
-    await claimed(later(60), later(63))
+    await opened(await claimed(later(60), later(63)))
     await inside((tx) => keepBankPin(tx, key, tenant, 'neu-1234'))
     expect(isLocked(await row(), later(64))).toBe(false)
     expect(await inside((tx) => claimRun(tx, later(64), later(67)))).not.toBeNull()
@@ -152,7 +162,7 @@ describe('the place for a fetch', () => {
     await inside(async (tx) => {
       const run = await claimRun(tx, now, later(3))
 
-      return run && finishRun(tx, run, done, later(1))
+      return run && finishRun(tx, run, done, 'cleared', later(1))
     })
     expect(await row()).toMatchObject({
       runningUntil: null,
@@ -165,7 +175,7 @@ describe('the place for a fetch', () => {
 
     const failed = await claimed(later(2), later(5))
 
-    await inside((tx) => finishRun(tx, failed, { failure: 'unreachable' }, later(3)))
+    await inside((tx) => finishRun(tx, failed, { failure: 'unreachable' }, 'kept', later(3)))
     // The last success stays what it was.
     expect(await row()).toMatchObject({
       lastEndedAt: later(3),
@@ -179,7 +189,7 @@ describe('the place for a fetch', () => {
     const fetched = async (balanceDiffers: boolean | null) => {
       const run = await claimed()
 
-      await inside((tx) => finishRun(tx, run, { ...done, balanceDiffers }, now))
+      await inside((tx) => finishRun(tx, run, { ...done, balanceDiffers }, 'kept', now))
 
       return (await row()).lastBalanceDiffers
     }
@@ -187,6 +197,104 @@ describe('the place for a fetch', () => {
     expect(await fetched(true)).toBe(true)
     expect(await fetched(null)).toBe(true)
     expect(await fetched(false)).toBe(false)
+  })
+})
+
+describe('the count of unclear tries', () => {
+  const tries = async () => (await row()).unclearTries
+  /** One fetch, from its place to its end, by a server that may have been away in between. */
+  const fetched = async (how: Tries, closed = false) => {
+    const run = await opened(await claimed())
+
+    if (closed) {
+      await inside((tx) => closeLogin(tx, run))
+    }
+
+    await inside((tx) => finishRun(tx, run, { failure: 'no_answer' }, how, now))
+
+    return tries()
+  }
+
+  it('goes up once with each fetch, whether or not the last login was taken', async () => {
+    expect(await fetched('one_more')).toBe(1)
+    expect(isLastTry(await row(), now)).toBe(true)
+    expect(isLocked(await row(), now)).toBe(false)
+    expect(await fetched('one_more', true)).toBe(2)
+    expect(isLastTry(await row(), now)).toBe(false)
+    expect(isLocked(await row(), now)).toBe(true)
+    expect(await inside((tx) => claimRun(tx, later(60), later(63)))).toBeNull()
+  })
+
+  it('stays what it was or is over, as the fetch says', async () => {
+    await fetched('one_more')
+    expect(await fetched('kept')).toBe(1)
+    expect(await fetched('kept', true)).toBe(1)
+    expect(await fetched('cleared', true)).toBe(0)
+    expect(await fetched('kept', true)).toBe(0)
+  })
+
+  it('is told to whoever takes the place, as it is then', async () => {
+    expect((await claimed()).tries).toBe(0)
+    await admin.query('update bank_accesses set running_until = null, unclear_tries = 1')
+    expect((await claimed()).tries).toBe(1)
+  })
+
+  it('locks nobody out while the second one is still under way', async () => {
+    await fetched('one_more')
+
+    const run = await opened(await claimed())
+
+    await inside((tx) => closeLogin(tx, run))
+    expect(await tries()).toBe(2)
+    expect(isLocked(await row(), later(2))).toBe(false)
+    expect(isLocked(await row(), later(3))).toBe(true)
+    await inside((tx) => keepRun(tx, run, later(9)))
+    expect(await tries()).toBe(0)
+    expect(isLocked(await row(), later(60))).toBe(false)
+  })
+
+  it('begins anew with another PIN, which a fetch with the one before cannot count for', async () => {
+    for (const how of ['one_more', 'kept'] as const) {
+      for (const closed of [false, true]) {
+        await fetched('one_more')
+
+        const run = await opened(await claimed())
+
+        if (closed) {
+          await inside((tx) => closeLogin(tx, run))
+        }
+
+        await inside((tx) => keepBankPin(tx, key, tenant, pin))
+        expect(await row()).toMatchObject({ unclearTries: 0, lastFailure: null })
+        await inside((tx) => closeLogin(tx, run))
+        await inside((tx) => finishRun(tx, run, { failure: 'no_answer' }, how, now))
+        expect([how, closed, await tries()]).toEqual([how, closed, 0])
+      }
+    }
+  })
+})
+
+describe('a login that is about to go out', () => {
+  it('is open from there on, and not with the place already', async () => {
+    const run = await claimed()
+
+    expect(await row()).toMatchObject({ loginOpen: false })
+    // A server that goes away before leaves nothing to wonder about.
+    expect(isLocked(await row(), later(3))).toBe(false)
+    await opened(run)
+    expect(await row()).toMatchObject({ loginOpen: true })
+  })
+
+  it('does not go out with a PIN that is no longer the one kept, or without its place', async () => {
+    const run = await claimed()
+
+    await inside((tx) => keepBankPin(tx, key, tenant, 'neu-1234'))
+    expect(await inside((tx) => openLogin(tx, key, run, pin))).toBe(false)
+    expect(await row()).toMatchObject({ loginOpen: false })
+    await inside((tx) => keepBankPin(tx, key, tenant, pin))
+    await claimed(later(3), later(6))
+    expect(await inside((tx) => openLogin(tx, key, run, pin))).toBe(false)
+    expect(await row()).toMatchObject({ loginOpen: false })
   })
 })
 
@@ -215,7 +323,7 @@ describe('the lock of an access', () => {
     const run = await claimed()
 
     await inside((tx) => lockAccess(tx, key, run, pin, now))
-    await inside((tx) => finishRun(tx, run, { failure: 'refused' }, now))
+    await inside((tx) => finishRun(tx, run, { failure: 'refused' }, 'kept', now))
 
     const again = Database.connect(applicationDatabaseUrl())
 
@@ -239,7 +347,7 @@ describe('the lock of an access', () => {
     const elsewhere = await inside(readAccess, other)
 
     expect(elsewhere).toMatchObject({ tenantId: other, lockedAt: null, runningUntil: null })
-    expect(await inside((tx) => finishRun(tx, run, done, now), other)).toBe(false)
+    expect(await inside((tx) => finishRun(tx, run, done, 'cleared', now), other)).toBe(false)
   })
 })
 

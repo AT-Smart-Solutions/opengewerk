@@ -83,6 +83,10 @@ export class BankController {
       throw new BadRequestException('Diese Seite der Liste gibt es nicht.')
     }
 
+    // How the last fetch ended may still have to be written, and the page only reads. Where the
+    // database does not take it now either, the page says what stands there.
+    await this.fetches?.writeEnd(identity.tenantId).catch(() => undefined)
+
     const [view, fetching] = await this.database.readingTenant(identity, async (tx) => [
       await bankView(tx, { open: show !== 'all', page: Number(page) }, todayInGermany(), {
         book: isAllowed(identity, 'journal.write'),

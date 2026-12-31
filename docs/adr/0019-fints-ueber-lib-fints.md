@@ -19,7 +19,7 @@ Daraus folgt die Frage: Womit spricht OpenGewerk FinTS, und wie weit reicht dies
 - Wer eine Instanz betreibt, soll keinen weiteren Dienst brauchen und keinem Dritten seine Umsätze geben.
 - Die Dateien der Bank sollen unverändert ankommen, damit derselbe Leser, dieselben Grenzen und dasselbe Archiv gelten wie beim eingelesenen Kontoauszug.
 - PIN und Anmeldename dürfen weder in ein Protokoll noch in eine Fehlermeldung geraten, auch dann nicht, wenn die Bank sie in ihrer Antwort wiederholt.
-- Eine falsche PIN soll nie zweimal gesendet werden. Nach wenigen Versuchen sperrt die Bank den Zugang des Betriebs.
+- Eine abgelehnte PIN soll nicht noch einmal gesendet werden, und nach zwei Abrufen mit unklarem Ausgang soll Schluss sein. Nach wenigen Versuchen sperrt die Bank den Zugang des Betriebs.
 - Die Lizenz muss zur AGPL-3.0 passen.
 - Was wenig gepflegt ist, muss sich austauschen lassen.
 
@@ -37,10 +37,11 @@ Vorgeschlagen: **Option 1**. Option 2 braucht einen weiteren Container mit einer
 - **Genau eine Fassung.** In `packages/server/package.json` steht `1.7.0` ohne `^`. Eine neue Fassung ist eine bewusste Änderung mit einem Blick in den Quelltext und den Tests gegen die Übungsbank.
 - **Eine Datei kennt die Bibliothek**, `packages/server/src/bank/fetching/fints.ts`. Hinaus gehen nur die Dateien der Bank oder eine Art von Ausgang mit den Codes der Bank, nie ein Satz der Bank und nie ein Fehler der Bibliothek.
 - **OpenGewerk schickt die Nachrichten selbst.** Die Bibliothek schreibt und liest sie, der Weg zur Bank ist eine eigene Klasse auf ihrem `HttpClient`. Die Bibliothek sagt nämlich nicht, ob keine Antwort kam oder eine, die sie nicht lesen konnte, und behält deren Codes für sich. Eingesetzt wird die Klasse an einer Stelle, die die Bibliothek nicht nach außen gibt (`currentDialog`). Das ist nur mit der festen Fassung vertretbar, und Tests werden rot, wenn die Stelle fehlt.
-- **Hat die Bank eine PIN abgelehnt oder etwas Unklares dazu geantwortet, geht dieselbe PIN nicht noch einmal hinaus.** Es sperrt ein Code zur PIN irgendwo in der Antwort, auch neben dem Wunsch nach einer Freigabe, und bei der ersten Anmeldung jeder Fehler außer 9075. Die Sammelcodes 9000, 9050 und 9800 zählen neben 9075 nicht. Vorsorglich sperrt eine Antwort mit HTTP 200, die als FinTS-Nachricht beginnt (`HNHBK`) und sich nicht lesen lässt. Eine Webseite, ein HTTP-Fehler ohne Code der Bank oder gar keine Antwort sperrt nicht.
-- **Vor dem Senden steht in der Datenbank, dass eine Anmeldung offen ist** (`login_open`), und zwar, bis die Bank die letzte Anmeldung angenommen hat. Stürzt der Server vorher ab oder ist die Datenbank weg, bleibt das stehen, und der Zugang gilt als gesperrt, bis jemand eine PIN speichert.
+- **Hat die Bank eine PIN abgelehnt, geht dieselbe PIN nicht noch einmal hinaus**, bis auf einen seltenen Fall (siehe unten). Es sperrt ein Code zur PIN irgendwo in der Antwort, auch neben dem Wunsch nach einer Freigabe, und bei der ersten Anmeldung jeder Fehler außer 9075. Die Sammelcodes 9000, 9050 und 9800 zählen neben 9075 nicht. Ein Code zur PIN ist auch einer zur Signatur oder zu einer Sperre, denn bei PIN/TAN unterschreibt die PIN. Vorsorglich sperrt eine Antwort auf eine Anmeldung mit HTTP 200, die als FinTS-Nachricht beginnt (`HNHBK`) und sich nicht lesen lässt. Eine Webseite, ein HTTP-Fehler ohne Code der Bank oder gar keine Antwort zählt als unklar (siehe unten). Nach einem Code zur PIN geht auch im selben Abruf nichts mehr hinaus.
+- **Direkt vor der ersten Nachricht mit PIN steht in der Datenbank, dass eine Anmeldung offen ist** (`login_open`), und zwar, bis die Bank die letzte Anmeldung angenommen hat. Lässt es sich nicht schreiben, geht nichts hinaus. Stürzt der Server vorher ab, bleibt es stehen, und der Zugang gilt als gesperrt, bis jemand eine PIN speichert. Kann die Datenbank das Ende eines Abrufs nicht annehmen, merkt der Server es sich und schreibt es nach.
 - **OpenGewerk zählt nach, ob alle Dokumente angekommen sind.** Die Bibliothek liest höchstens 99 je Segment und lässt den Rest ohne Meldung weg, ebenso ein Umsatzsegment in einer Version, die sie nicht kennt. Weicht die Zahl der gelieferten Dokumente von der in der Antwort ab, gilt die Antwort als nicht lesbar, und nichts davon wird übernommen.
-- **Umleitungen der Bank auf eine andere Adresse bleiben aus** (`followBankEndpoint`).
+- **Die Verbindung ist eine eigene**, `packages/server/src/bank/fetching/post.ts`: genau eine je Nachricht, TLS ab 1.2 mit geprüftem Zertifikat, keine Umleitung, kein Proxy aus der Umgebung, eine Grenze für Zeit und Größe.
+- **Auch Umleitungen der Bank auf eine andere Adresse im Protokoll bleiben aus** (`followBankEndpoint`).
 - **Der CAMT-Leser bleibt der eigene.** `lib-fints` bringt mit `fast-xml-parser` einen zweiten XML-Leser mit, für den die Grenzen von OpenGewerk nicht gelten. OpenGewerk nimmt nur die unveränderten Bytes und liest sie selbst.
 
 ### Konsequenzen
@@ -51,20 +52,32 @@ Vorgeschlagen: **Option 1**. Option 2 braucht einen weiteren Container mit einer
 - Schlecht, weil hinter `lib-fints` im Wesentlichen ein Entwickler steht. Hört er auf, muss OpenGewerk die Fassung selbst pflegen oder wechseln.
 - Schlecht, weil acht weitere Pakete mitkommen, darunter der zweite XML-Leser, der Antworten der Bank trotzdem zu sehen bekommt.
 - Schlecht, weil ein Absturz während der Anmeldung sperrt, obwohl die PIN vielleicht stimmt.
-- Schlecht, weil dieselbe PIN mehrfach hinausgeht, wenn die Antwort der Bank nach dem Senden ausbleibt (siehe unten).
+- Schlecht, weil zwei Störungen hintereinander sperren, auch wenn die PIN stimmt.
+- Schlecht, weil ein Abruf auch dann nichts bringt, wenn nur die Frage nach den Konten ohne Antwort bleibt. Die Umsätze ließen sich auch ohne sie holen, aber nur mit weiteren Nachrichten mit PIN.
+- Schlecht, weil eine Bank, die auf die Frage ohne PIN nie antwortet, nach einer Störung erst mit einer neu gespeicherten PIN wieder gefragt wird. Ob es solche Banken gibt, ist nicht bekannt.
+- Schlecht, weil kein Abruf möglich ist, wo der Server nur über einen Proxy ins Internet kommt.
 - Schlecht, weil eine Installation eine eigene Registrierungsnummer für das Produkt braucht, die es noch nicht gibt.
 
 Die Lizenz LGPL-2.1-or-later erlaubt die Verwendung in einem Programm unter AGPL-3.0. Die Bibliothek wird unverändert und als eigenes Paket geladen.
 
-### Bedingung vor einer echten Bank
+### Anmeldung ohne Antwort
 
-Bleibt die Antwort nach dem Senden aus, sperrt nichts, und der nächste Klick meldet sich wieder an. Gemessen mit einer falschen PIN und einer Bank, die zu spät antwortet: drei Klicks, drei Anmeldungen. Eine echte Bank kann den Zugang danach sperren. Bevor OpenGewerk eine echte Bank fragt, muss das gelöst sein. Bis dahin lehnt der Server jede Adresse außer 127.0.0.1 ab, gleich welche Regel ihm gegeben wird. Vorgeschlagen ist, Fehler vor und nach dem Senden zu trennen: Kam keine Verbindung zustande, bleibt ein neuer Klick möglich. War die PIN schon unterwegs, gibt es höchstens einen neuen Versuch, danach ist gesperrt. Dasselbe gilt für HTTP-Fehler ohne Code der Bank (500, 502, 504), für eine Webseite und für eine leere Antwort, auch mit HTTP 200.
+Bleibt nach dem Senden die Antwort aus, weiß niemand, ob die Bank die PIN abgelehnt hat. Deshalb zählt `unclear_tries` die Abrufe hintereinander, bei denen eine Nachricht mit PIN ohne klare Antwort blieb. Bei zwei ist der Zugang gesperrt, bis jemand eine PIN speichert.
 
-Zur selben Bedingung gehört ein zweiter Fall. Die Bank nimmt beide Anmeldungen an, `login_open` wird gelöscht, und erst auf die Umsatzabfrage antwortet sie mit einem Code zur PIN. Nimmt die Datenbank die Sperre in diesem Moment nicht an, steht sie nur im Speicher des Servers. Startet er neu, bevor jemand wieder abruft, ist sie vergessen, und dieselbe PIN geht noch einmal hinaus.
+- **Gezählt werden Abrufe, nicht Nachrichten.** Ein Abruf, der klappt, schickt die PIN in jeder seiner Nachrichten, meist sechs. Nach der ersten unklaren Antwort geht in diesem Abruf keine weitere hinaus, auch kein Abmelden. Je gespeicherter PIN bleiben so höchstens zwei Nachrichten hintereinander ohne klare Antwort, das Abmelden ausgenommen. Lehnt die Bank nur die Frage nach den Konten ab, ohne einen Code zur PIN, läuft der Abruf weiter, denn manche Banken tun das auch bei richtiger PIN. Meint eine Bank damit doch die PIN, geht sie in diesem Abruf noch einmal hinaus; bei zwei Abrufen bleibt es.
+- **Als gesendet gilt alles, was nicht sicher hier geblieben ist.** `post.ts` übergibt die Nachricht erst, wenn die Verbindung steht und das Zertifikat geprüft ist. Nur was davor scheitert, zählt nicht.
+- **Auf null geht der Zähler erst, wenn die Bank auf die Umsatzabfrage klar geantwortet hat.** Ein Fehlercode, den OpenGewerk nicht kennt, ist keine klare Antwort. Jede Nachricht trägt die PIN, und wann eine Bank sie prüft, ist ihre Sache. Endet ein Abruf vorher mit einer klaren Antwort, etwa mit einer Freigabe oder einem unbekannten Konto, bleibt der Zähler, wie er war.
+- **Angenommen ist eine Anmeldung nur mit einem Zeichen dafür**, dem Code 0020 oder 3920, ohne Fehler und ohne unbekannte Warnung zum Benutzer daneben.
+- **Ein Abmelden ohne Antwort zählt nicht**, wenn die Bank die PIN in diesem Abruf angenommen hat.
+- **Vor dem zweiten Versuch fragt OpenGewerk ohne PIN**, ob die Bank da ist. FinTS kennt dafür einen Dialog ohne Kunden. Antwortet sie nicht, geht die PIN nicht hinaus. So sperrt eine Wartung über Stunden niemanden.
+- **Die Seite warnt**, solange der nächste unklare Versuch sperrt.
+- **Bis eine PIN eingegeben werden kann (#1462), fragt der Server nur 127.0.0.1**, gleich welche Regel ihm gegeben wird. Ein gesperrter Betrieb käme sonst nicht mehr frei.
+
+**Was bleibt:** Lehnt die Bank die PIN erst bei der Umsatzabfrage ab, nimmt die Datenbank das nicht an und stürzt der Server ab, bevor er es nachschreibt, dann ist die Ablehnung verloren. Dieselbe PIN geht dann noch in einem Abruf hinaus. Mehr werden es nicht, weil der erste schon als unklar gezählt ist.
 
 ### Bestätigung
 
-Die Tests sprechen über das Netz mit einer Übungsbank, die FinTS eigenständig umsetzt und `lib-fints` nicht verwendet. Sie halten fest, dass die Dateien Byte für Byte ankommen, dass nach einer Ablehnung, die ankommt und sich speichern lässt, keine weitere Anmeldung hinausgeht, und dass die PIN in keiner Antwort, keinem Protokoll und keiner Zeile der Datenbank steht. Eine echte Bank hat noch niemand gefragt.
+Die Tests sprechen über das Netz mit einer Übungsbank, die FinTS eigenständig umsetzt und `lib-fints` nicht verwendet. Sie halten fest, dass die Dateien Byte für Byte ankommen, dass nach einer gespeicherten Ablehnung keine weitere Anmeldung hinausgeht und dass die PIN in keiner Antwort, keinem Protokoll und keiner Zeile der Datenbank steht. Zufällige Folgen aus Klick, Schweigen, Ablehnung, Absturz und Datenbankausfall zählen nach, dass höchstens zwei Nachrichten mit einer falschen PIN bei einer Bank ankommen, die sie prüft, gleich ob sie das ab der ersten Anmeldung tut, ab der Frage nach den Konten, ab der zweiten Anmeldung oder erst bei den Umsätzen. Eine echte Bank hat noch niemand gefragt.
 
 ## Mehr Informationen
 
