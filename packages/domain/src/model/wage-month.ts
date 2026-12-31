@@ -129,6 +129,8 @@ export interface WageEntry {
   readonly jobId: string | null
   /** Where the job is, for the three months at one place. */
   readonly siteId: string | null
+  /** Whether that is abroad: a break says so as well, which is no visit there. */
+  readonly abroad?: boolean
   /** Whether the job was an emergency call (#293). */
   readonly emergency: boolean
 }
@@ -596,6 +598,9 @@ function addMonths(on: IsoDate, months: number): IsoDate {
 /** The Monday of the week of a day. */
 const mondayOf = (on: IsoDate): IsoDate => addDays(on, -((weekdayOf(on) + 6) % 7))
 
+/** The runs at the places of the same visits: a payroll asks for them in each of its months. */
+const runsKept = new WeakMap<readonly SiteVisit[], Map<string, MealRuns>>()
+
 /** The days somebody was at a place, in order, each with the day the three months run from, or null. */
 type MealRuns = readonly { readonly on: IsoDate; readonly since: IsoDate | null }[]
 
@@ -990,9 +995,15 @@ export function awayDaysOf(
   // Every length in milliseconds: more than eight hours is more by a second, too.
   const enoughOn = (on: IsoDate) =>
     Number(rules.valueAt('wage.meal_part_day_after', 'minutes', on)) * minuteMs
-  const runs = new Map<string, MealRuns>()
+  const runs = runsKept.get(visits) ?? new Map<string, MealRuns>()
+
+  runsKept.set(visits, runs)
+
   const over = (siteId: string, on: IsoDate) => mealLimitOver(visits, siteId, on, rules, runs)
-  const abroad = new Set(visits.filter((each) => each.abroad).map((each) => each.siteId))
+  // Of the entries for the days that have some, of the visits for where somebody still is.
+  const abroad = new Set(
+    [...entries, ...visits].flatMap((each) => (each.abroad ? [each.siteId] : [])),
+  )
   const parts: AwayPart[] = []
 
   for (const stretch of stretchesOf(entries)) {
