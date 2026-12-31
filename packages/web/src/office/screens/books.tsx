@@ -252,6 +252,8 @@ export function BookDocumentScreen() {
 
 /** What somebody looked at, by the first part of the address they asked. */
 const places: Readonly<Record<string, string>> = {
+  accounts: 'Konten',
+  balances: 'Salden',
   bank: 'Bank',
   books: 'Belege',
   'cash-book': 'Kassenbuch',
@@ -261,8 +263,13 @@ const places: Readonly<Record<string, string>> = {
   'incoming-invoices': 'Eingangsrechnungen',
   inquiries: 'Rückfragen',
   journal: 'Journal',
+  'access-log': 'Zugriffsprotokoll',
   'mailbox-files': 'Dateien aus dem Rechnungspostfach',
   'monthly-analyses': 'BWA',
+  // What the hub of a tax firm asks for has names of its own (#352).
+  document: 'Belege',
+  'open-items': 'Offene Posten',
+  periods: 'Monate und Voranmeldung',
   payments: 'Zahlungen und offene Posten',
   'tax-audit-data': 'Prüfungsdaten',
   'received-invoices': 'E-Rechnungen von Lieferanten',
@@ -311,11 +318,14 @@ export function AccessLogScreen() {
   }
   // A question or an answer is what the role writes; everything else it reads.
   const result = (entry: AccessEntry) =>
-    entry.statusCode >= 400
-      ? 'abgelehnt'
-      : entry.method === 'GET' || entry.method === 'HEAD'
-        ? 'gezeigt'
-        : 'geschrieben'
+    entry.statusCode === 401
+      ? // Only the hub of a firm gets this far with one (#351).
+        'alter Zugangsschlüssel'
+      : entry.statusCode >= 400
+        ? 'abgelehnt'
+        : entry.method === 'GET' || entry.method === 'HEAD'
+          ? 'gezeigt'
+          : 'geschrieben'
 
   return (
     <Screen>
@@ -336,9 +346,7 @@ export function AccessLogScreen() {
         </>
       ) : asked.data.entries.length === 0 ? (
         <>
-          <Empty>
-            {page === 0 ? 'Noch hat niemand mit einer dieser Rollen etwas angesehen.' : noneOlder}
-          </Empty>
+          <Empty>{page === 0 ? 'Noch hat niemand von außen etwas angesehen.' : noneOlder}</Empty>
           <Pages page={page} more={false} onPage={setPage} />
         </>
       ) : (

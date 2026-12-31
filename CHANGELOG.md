@@ -30,6 +30,14 @@ die Versionsnummern folgen der [Semantischen Versionierung](https://semver.org/l
   jede Datei vorher. Im Postfach wird nichts gelöscht oder verschoben. Das Passwort liegt versiegelt in der Datenbank.
   Einschränkung: Angemeldet wird mit Benutzername und Passwort; Microsoft 365 lässt das nicht mehr zu, dort hilft eine
   Weiterleitung in ein anderes Postfach. Neu dazu kommen die Pakete `imapflow` und `postal-mime`. Migration 0217.
+- Kanzlei verbinden (#351, #352). Arbeitet die Kanzlei mit OpenGewerk Kanzlei, lädt der Inhaber sie unter
+  „Einstellungen“, „Steuerberater“ mit einem Code ein und legt fest, was sie sehen darf: Journal und offene Posten,
+  Belege, Monate und Voranmeldung. Der Code gilt einmal und einen Tag. Geänderte Freigaben und „Trennen“ wirken sofort,
+  und was sie abgerufen hat, steht im Zugriffsprotokoll. Warum: Die Kanzlei soll direkt in der Buchhaltung des Betriebs
+  lesen, ohne dass jemand Dateien verschickt, und die Daten bleiben beim Betrieb. Grundlage ist der Vertrag aus
+  `opengewerk-api-spec` in Fassung 0.8.0; seine Konformitätstests laufen in der CI. Einschränkung: Rückfragen und
+  Buchungsvorschläge der Kanzlei kommen mit Phase 3b, und Guthaben von Kunden stehen noch nicht unter den offenen
+  Posten, ebenso wenig Forderungen aus einer Rückzahlung (#1512). Migration 0219.
 - Import und Export der Stammdaten (#349). Unter „Einstellungen“, „Import und Export“ kommen Kunden, Objekte,
   Ansprechpartner, Anlagen und Artikel aus Excel oder CSV herein. Warum: Wer von einem anderen Programm kommt, hat
   seine Kunden und Artikel als Liste und musste bisher jeden Eintrag abtippen. Bekannte Spalten erkennt OpenGewerk
@@ -59,6 +67,9 @@ die Versionsnummern folgen der [Semantischen Versionierung](https://semver.org/l
 
 ### Behoben
 
+- Kopieren, das nicht geht, sagt es jetzt (#1513). Lehnt der Browser ab oder läuft OpenGewerk ohne Zertifikat, tat der
+  Knopf bei Einladungslinks und der Kalenderadresse nichts. Jetzt steht dort, dass der Text von Hand zu kopieren ist.
+  Warum: Ein Einladungslink wird nur einmal angezeigt, und wer ihn nicht kopiert hat, merkte es erst beim Einfügen.
 - Belege und Belehrungen gehen auch an E-Mail-Adressen mit Apostroph wie o'connor@example.org (#1509). Warum: Die
   Adresse ist gültig und ließ sich beim Kunden eintragen, beim Verschicken hieß es aber, das sei keine E-Mail-Adresse.
   Als Absender in den Einstellungen des Mailservers geht sie jetzt ebenso. Steckt in einer Adresse ein unsichtbares
