@@ -1,5 +1,5 @@
 import { Part, withInvoiceXml } from '../purchase/invoice-xml.js'
-import { centsOf, statementNamespace } from './read-camt.js'
+import { centsOf, statementBudget, statementNamespace } from './read-camt.js'
 
 /**
  * Whether the balances of a document fit its transactions (#1461): what was
@@ -12,20 +12,25 @@ import { centsOf, statementNamespace } from './read-camt.js'
  */
 export function balancesFit(bytes: Uint8Array): boolean | null {
   try {
-    const fits = withInvoiceXml(bytes, (element) => {
-      const namespace = element.namespaceUri
+    const fits = withInvoiceXml(
+      bytes,
+      (element) => {
+        const namespace = element.namespaceUri
 
-      if (!statementNamespace.test(namespace)) {
-        return []
-      }
+        if (!statementNamespace.test(namespace)) {
+          return []
+        }
 
-      const root = new Part(element, new Set([namespace]))
+        const root = new Part(element, new Set([namespace]))
 
-      return [
-        ...root.all('BkToCstmrStmt').flatMap((each) => each.all('Stmt')),
-        ...root.all('BkToCstmrAcctRpt').flatMap((each) => each.all('Rpt')),
-      ].map(fit)
-    })
+        return [
+          ...root.all('BkToCstmrStmt').flatMap((each) => each.all('Stmt')),
+          ...root.all('BkToCstmrAcctRpt').flatMap((each) => each.all('Rpt')),
+        ].map(fit)
+      },
+      // As much as reading it in may take: a long statement is no reason to say nothing.
+      statementBudget(),
+    )
 
     return fits.includes(false) ? false : fits.length === 0 || fits.includes(null) ? null : true
   } catch {

@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, readdirSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -415,6 +415,22 @@ describe('what a bank sent', () => {
     expect(await fetched({ documents })).toMatchObject({ failure: 'failed' })
     expect(await transactions()).toEqual([])
     expect(await statements()).toEqual([])
+  })
+
+  it('stores no file where a later one of the same fetch is not to be had', async () => {
+    const files = () =>
+      readdirSync(storageRoot, { recursive: true, withFileTypes: true }).filter((each) =>
+        each.isFile(),
+      ).length
+    const before = files()
+
+    for (const second of [paid({ purpose: 'EICAR' }), paid({ purpose: 'Und noch eine Probe' })]) {
+      const documents = [[paid({ cents: 8_151, purpose: 'Eine neue Datei' })], [second]]
+      const good = second.purpose !== 'EICAR'
+
+      expect(await fetched({ documents })).toMatchObject({ failure: good ? null : 'failed' })
+      expect(files() - before).toBe(good ? 2 : 0)
+    }
   })
 
   it('brings nothing where it is larger than a file may be', async () => {

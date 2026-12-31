@@ -34,6 +34,15 @@ describe('the balances of a statement', () => {
     expect(fits(statement(10_000, 20_609).replace('OPBD', 'PRCD'))).toBe(false)
   })
 
+  it('do not fit in a long statement either, as long as one may be read in', () => {
+    const many = Array.from({ length: 20_000 }, () => ({ on: '2026-12-20', cents: 100 }))
+    const long = (closingCents: number) =>
+      fits(camtStatement(iban, many, { balances: { openingCents: 0, closingCents } }))
+
+    expect(long(2_000_000)).toBe(true)
+    expect(long(1_999_900)).toBe(false)
+  }, 30_000)
+
   it('say nothing where one is missing, in between or in another currency', () => {
     const wrong = statement(10_000, 1)
 
