@@ -42,6 +42,7 @@ import {
   incomingInvoice,
   IncomingInvoiceChanged,
   incomingInvoiceForm,
+  mailboxFileOf,
   IncomingInvoiceRefused,
   incomingInvoicesOf,
   payIncomingInvoice,
@@ -49,12 +50,12 @@ import {
   rejectIncomingInvoice,
   supplierOfReceived,
 } from '../purchase/incoming-invoices.js'
-import { readInvoiceFile } from '../purchase/receive-invoice.js'
 import { receivedInvoice } from '../purchase/received-invoices.js'
 import { todayInGermany } from '../today.js'
 import { RequiresPermission } from './authorization.js'
 import { CurrentIdentity, type RequestIdentity } from './identity.js'
 import { IncomingFiles, served } from './incoming-file.js'
+import { readOrRefuse } from './read-or-refuse.js'
 
 /** What the paper of an invoice may be: what a scanner or a telephone makes of it. */
 const papers = new Set([
@@ -72,6 +73,7 @@ const gone = 'Diese Eingangsrechnung gibt es nicht.'
 const invoiceFields = [
   'supplierId',
   'receivedInvoiceId',
+  'mailboxFileId',
   'number',
   'creditNote',
   'issuedOn',
@@ -159,7 +161,11 @@ export class IncomingInvoicesController {
    */
   @Get('form')
   @RequiresPermission('incoming_invoice.write')
-  async form(@CurrentIdentity() identity: RequestIdentity, @Query('received') received?: string) {
+  async form(
+    @CurrentIdentity() identity: RequestIdentity,
+    @Query('received') received?: string,
+    @Query('mailed') mailed?: string,
+  ) {
     const today = todayInGermany()
     const found = await this.database.readingTenant(identity, async (tx) => ({
       form: await incomingInvoiceForm(tx, today),
@@ -168,14 +174,31 @@ export class IncomingInvoicesController {
     }))
 
     if (received === undefined) {
-      return { ...found.form, suggestion: null }
+      const file =
+        mailed === undefined
+          ? null
+          : await this.database.readingTenant(identity, (tx) => mailboxFileOf(tx, mailed))
+
+      if (mailed !== undefined && file === null) {
+        throw new NotFoundException('Diese Datei ist schon erfasst oder weggelegt.')
+      }
+
+      return {
+        ...found.form,
+        suggestion: null,
+        mailed:
+          file === null ? null : { id: file.id, name: file.name, receivedOn: file.receivedOn },
+      }
     }
 
     if (found.received === null) {
       throw new NotFoundException('Diese E-Rechnung gibt es nicht.')
     }
 
-    const { invoice } = await readInvoiceFile(await this.files.original(found.received.fileSha256))
+    const { invoice } = await readOrRefuse(
+      await this.files.original(found.received.fileSha256),
+      identity.tenantId,
+    )
     const { shown, ...values } = suggestionOf(
       invoice,
       // A file may name any day; one no rule reaches back to is refused when it is entered.
@@ -185,6 +208,7 @@ export class IncomingInvoicesController {
 
     return {
       ...found.form,
+      mailed: null,
       suggestion: {
         ...values,
         particulars: [...shown],

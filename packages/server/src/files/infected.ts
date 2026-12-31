@@ -24,7 +24,8 @@ export { infectedFileTaskTitle }
 /** What the task says first, above the files. */
 const infectedFileIntro =
   'In diesen Dateien hat der Virenscanner heute Schadsoftware gefunden. Sie sind nicht ' +
-  'gespeichert. Die Geräte, von denen sie kamen, gehören geprüft.'
+  'gespeichert. Die Geräte, von denen sie kamen, gehören geprüft. Steht statt einer Person eine ' +
+  'E-Mail da, bitte nichts aus ihr öffnen.'
 
 /** How many files a task names one by one; the ones after are counted. */
 export const listedFindings = 20
@@ -116,7 +117,7 @@ export function infectedFileTasks(database: Database, origin: string): InfectedF
     // task, read behind the lock (security review of #1302), so that a
     // finding told past midnight is the next day's in all three.
     let toldOn = todayInGermany()
-    const line = findingLine(sender?.name, file)
+    const line = findingLine(file.sender ?? sender?.name, file)
 
     // Written by the server, not by the sender: the task has no author
     // (`createdBy` stays empty, as for a deadline), which tells it from one

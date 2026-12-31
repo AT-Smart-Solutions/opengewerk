@@ -48,6 +48,8 @@ import { SellingPrices } from '../pricing/selling-prices.js'
 import { deadlineRules } from '../deadlines/routes.js'
 import { accountMessages } from '../mail/account-messages.js'
 import { mailServersOfBusinesses } from '../mail/server-settings.js'
+import type { OpenMailbox } from '../mailbox/client.js'
+import { INVOICE_MAILBOX, InvoiceMailboxes } from '../mailbox/mailbox.js'
 import { invitationMailing } from '../notifications/invitation-mail.js'
 import { pushRules } from '../notifications/push.js'
 import { changeNumberRange, numberRangesOf } from '../database/number-ranges.js'
@@ -68,6 +70,7 @@ import { DocumentInstructionsController } from './document-instructions.controll
 import { DunningController } from './dunning.controller.js'
 import { CashBookController, CashNotesController } from './cash-book.controller.js'
 import { IncomingFiles } from './incoming-file.js'
+import { InvoiceMailboxController, MailboxFilesController } from './invoice-mailbox.controller.js'
 import { IncomingInvoicesController } from './incoming-invoices.controller.js'
 import { IncomeStatementsController } from './income-statements.controller.js'
 import { MonthlyAnalysesController } from './monthly-analyses.controller.js'
@@ -195,6 +198,11 @@ export interface ApiOptions {
    */
   readonly backupStatus?: string | null
   /**
+   * How a mailbox for invoices is opened (#339). Left out, nothing is fetched
+   * and the settings say so; the login is sealed with the key of `mail`.
+   */
+  readonly invoiceMailbox?: OpenMailbox | null
+  /**
    * The version this installation runs (#259), which the health check names
    * and the foot of the sign in shows. Left out, there is none to name.
    */
@@ -251,6 +259,7 @@ export class ApiModule {
       limits,
       renderer = rendererFor({ url: undefined, token: undefined }),
       mail = null,
+      invoiceMailbox = null,
       backupStatus = null,
       version = null,
       push = null,
@@ -421,6 +430,8 @@ export class ApiModule {
         CashNotesController,
         // The e-invoices others write to the business (#337).
         ReceivedInvoicesController,
+        InvoiceMailboxController,
+        MailboxFilesController,
         IncomingInvoicesController,
         IncomeStatementsController,
         MonthlyAnalysesController,
@@ -454,6 +465,14 @@ export class ApiModule {
         { provide: SECRETS, useValue: secrets },
         DocumentFiles,
         IncomingFiles,
+        InvoiceMailboxes,
+        {
+          provide: INVOICE_MAILBOX,
+          useValue:
+            mail === null || invoiceMailbox === null
+              ? null
+              : { key: mail.key, open: invoiceMailbox },
+        },
         ArticleImports,
         SellingPrices,
         ...signingIn.providers,
