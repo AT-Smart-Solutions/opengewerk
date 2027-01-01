@@ -260,6 +260,7 @@ jobs:
               "packages/domain/src/model/access-request.ts",
               "packages/domain/src/model/confirmation-mail.ts",
               "packages/domain/src/model/customer-reminder.ts",
+              "packages/domain/src/model/transfer.ts",
               "packages/domain/src/rules/data/instructions.json",
               "packages/server/src/documents/test-samples.ts",
               "packages/server/src/forms/acceptance-request.ts",
@@ -288,6 +289,10 @@ jobs:
               ),
               "packages/domain/src/model/text-snippet.ts": (
                   "Vielen Dank für Ihre Anfrage",
+              ),
+              "packages/server/src/documents/template.ts": (
+                  "mit der App Ihrer Bank scannen und prüfen.",
+                  "Wenn Sie Skonto abziehen, ändern Sie dort den Betrag.",
               ),
               "packages/server/src/dunning/dunning.ts": (
                   "Sicher ist es Ihnen entgangen",
@@ -1135,7 +1140,7 @@ jobs:
         run: >-
           pnpm --filter @opengewerk/server exec vitest run
           src/documents/cii.test.ts src/documents/zugferd.test.ts
-          src/documents/letter-paper.test.ts
+          src/documents/letter-paper.test.ts src/documents/transfer-code.test.ts
         env:
           CII_SAMPLES_DIR: ${{ env.SAMPLES }}
           ZUGFERD_SAMPLES_DIR: ${{ env.SAMPLES }}/zugferd

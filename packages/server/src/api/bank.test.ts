@@ -2635,3 +2635,219 @@ describe('who may', () => {
     expect(await send([fee], elsewhere)).toEqual({ added: 1, known: 0 })
   })
 })
+
+/** The number of a reminder in the text of the bank (#1466), in a business of its own. */
+describe('money that came in for a reminder', () => {
+  it('goes to its invoices and to what it asks for on top, and is known where it is booked', async () => {
+    const day = (on: string) => vi.setSystemTime(new Date(`${on}T10:00:00Z`))
+    const owed = async (customerId: string, netCents: number) => {
+      const { id } = await call(
+        'post',
+        '/documents',
+        201,
+        {
+          customerId,
+          kind: 'final_invoice',
+          documentDate: '2026-11-25',
+          serviceFrom: '2026-11-01',
+          serviceUntil: '2026-11-20',
+          paymentTermDays: 14,
+        },
+        elsewhere,
+      )
+
+      await call(
+        'post',
+        `/documents/${String(id)}/lines`,
+        201,
+        {
+          designation: 'Zählerschrank setzen',
+          quantityMilli: 1000,
+          unit: 'flat_rate',
+          unitPriceCents: netCents,
+        },
+        elsewhere,
+      )
+      await call('post', `/documents/${String(id)}/issue`, 201, {}, elsewhere)
+
+      return String(id)
+    }
+    const reminded = async (invoiceIds: readonly string[]) => {
+      const { id } = await call('post', '/dunning/notices', 201, { invoiceIds }, elsewhere)
+      const { number } = await call('post', `/documents/${String(id)}/issue`, 201, {}, elsewhere)
+
+      return { id: String(id), number: String(number) }
+    }
+    /** The payment of an invoice, as somebody enters it by hand. */
+    const entered = async (invoiceId: string, amountCents: number) => {
+      await call(
+        'post',
+        `/documents/${invoiceId}/payments`,
+        201,
+        { amountCents, receivedOn: '2027-02-20' },
+        elsewhere,
+      )
+
+      const { rows } = await admin.query<{ id: string }>(
+        'select payment_id as id from payment_allocations where document_id = $1',
+        [invoiceId],
+      )
+
+      return rows.map(({ id }) => id)
+    }
+    const theirs = async (text: string) =>
+      (await bank('all', elsewhere)).transactions.find((each) => each.purpose.includes(text))
+
+    try {
+      const { id: bakery } = await call(
+        'post',
+        '/customers',
+        201,
+        { kind: 'business', name: 'Bäckerei Hoffmann e.K.', isBusiness: true, ...invoiceable },
+        elsewhere,
+      )
+      const invoiceIds = [await owed(String(bakery), 100_000), await owed(String(bakery), 20_000)]
+      const later = await owed(String(bakery), 30_000)
+      const alike = [await owed(String(bakery), 40_000), await owed(String(bakery), 40_000)]
+      const three = [
+        await owed(String(bakery), 50_000),
+        await owed(String(bakery), 60_000),
+        await owed(String(bakery), 60_000),
+      ]
+
+      // The first one begins the default and asks for nothing on top; the second one does.
+      day('2027-01-05')
+      await reminded(invoiceIds)
+      day('2027-01-20')
+
+      const { id: notice, number } = await reminded(invoiceIds)
+      const { rows } = await admin.query<{ cents: number; claim: number }>(
+        `select (content #>> '{transfer,amountCents}')::int as cents,
+                (content #>> '{billed,grossCents}')::int as claim
+           from document_snapshots where document_id = $1`,
+        [notice],
+      )
+      const { cents, claim } = rows[0] ?? { cents: 0, claim: 0 }
+
+      expect(claim).toBeGreaterThan(0)
+      expect(cents).toBe(142_800 + claim)
+
+      day('2027-01-25')
+      await send([{ on: '2027-01-22', cents, purpose: `Mahnung ${number}` }], elsewhere)
+
+      const row = await theirs(number)
+      const [proposal] = row?.proposals ?? []
+
+      expect(proposal).toMatchObject({
+        kind: 'receivables',
+        customerId: bakery,
+        exact: true,
+        reason: `Mahnung ${number} im Verwendungszweck, der Betrag stimmt`,
+      })
+      expect(
+        proposal?.kind === 'receivables' &&
+          new Set(proposal.shares.map((share) => share.documentId)),
+      ).toEqual(new Set([...invoiceIds, notice]))
+      await call(
+        'post',
+        `/bank/transactions/${row?.id ?? ''}/receivables`,
+        204,
+        proposal as never,
+        elsewhere,
+      )
+      expect(await theirs(number)).toMatchObject({ openCents: 0, proposals: [] })
+
+      // Nothing of it is open any more, only the invoices nobody reminded them of.
+      const items = await call('get', '/payments/open-items', 200, {}, elsewhere)
+      const open = items['invoices'] as { documentId: string; openCents: number }[]
+
+      expect(new Map(open.map((item) => [item.documentId, item.openCents]))).toEqual(
+        new Map([
+          [later, 35_700],
+          ...alike.map((id) => [id, 47_600] as const),
+          ...three.map((id, at) => [id, at === 0 ? 59_500 : 71_400] as const),
+        ]),
+      )
+
+      // Another one, whose payment somebody entered by hand before the bank told of it: by
+      // the number of the reminder it is that payment, although that one is for the invoice.
+      day('2027-02-20')
+
+      const { number: second } = await reminded([later])
+      const ofLater = await entered(later, 35_700)
+
+      await send([{ on: '2027-02-20', cents: 35_700, purpose: second }], elsewhere)
+      expect((await theirs(second))?.proposals[0]).toMatchObject({
+        kind: 'recorded',
+        exact: true,
+        recorded: { ids: ofLater },
+      })
+
+      // Of two alike on one reminder the one is paid, and the money may be for the other.
+      const { number: third } = await reminded(alike)
+      const ofFirst = await entered(alike[0] ?? '', 47_600)
+
+      expect([ofLater.length, ofFirst.length]).toEqual([1, 1])
+      await send([{ on: '2027-02-20', cents: 47_600, purpose: third }], elsewhere)
+      expect((await theirs(third))?.proposals).toMatchObject([
+        { kind: 'recorded', exact: false, recorded: { ids: ofFirst } },
+        { kind: 'receivables', exact: true, shares: [{ documentId: alike[1] }] },
+      ])
+
+      // With its transaction that payment is settled, and the bank may still name its invoice.
+      const settled = await theirs(third)
+      const { rows: paid } = await admin.query<{ number: string }>(
+        'select number from documents where id = $1',
+        [alike[0]],
+      )
+      const ofPaid = `${paid[0]?.number ?? ''} ${third}`
+
+      await call(
+        'post',
+        `/bank/transactions/${settled?.id ?? ''}/links`,
+        204,
+        { kind: 'payment', ids: ofFirst },
+        elsewhere,
+      )
+      await send([{ on: '2027-02-21', cents: 47_600, purpose: ofPaid }], elsewhere)
+      expect((await theirs(ofPaid))?.proposals).toMatchObject([
+        { kind: 'receivables', exact: false, shares: [{ documentId: alike[1] }] },
+      ])
+
+      // One payment for two invoices, and a third one is open that is as much as the second.
+      day('2027-03-20')
+
+      const { number: fourth } = await reminded(three)
+
+      await call(
+        'post',
+        '/payments',
+        201,
+        {
+          customerId: bakery,
+          amountCents: 130_900,
+          receivedOn: '2027-03-20',
+          shares: [
+            { documentId: three[0], amountCents: 59_500 },
+            { documentId: three[1], amountCents: 71_400 },
+          ],
+        },
+        elsewhere,
+      )
+      const { rows: ofBoth } = await admin.query<{ id: string }>(
+        'select distinct payment_id as id from payment_allocations where document_id = any($1)',
+        [three],
+      )
+
+      expect(ofBoth).toHaveLength(1)
+      await send([{ on: '2027-03-20', cents: 130_900, purpose: fourth }], elsewhere)
+      expect((await theirs(fourth))?.proposals[0]).toMatchObject({
+        kind: 'recorded',
+        exact: false,
+        recorded: { ids: ofBoth.map(({ id }) => id) },
+      })
+    } finally {
+      day('2026-11-25')
+    }
+  })
+})

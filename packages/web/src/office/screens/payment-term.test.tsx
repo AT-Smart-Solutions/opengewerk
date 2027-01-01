@@ -101,6 +101,117 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
+describe('the QR code for the transfer (#1468)', () => {
+  const codeSince = (validFrom: string, value: number) => ({
+    id: `c-${validFrom}`,
+    key: 'invoice.transfer_code',
+    validFrom,
+    validUntil: null,
+    value,
+    note: null,
+  })
+
+  it('is on before anything was set, and is switched off from today', async () => {
+    signedInAs('owner')
+    serverSays('GET', '/settings/parameters', [...periods])
+    render(inQueries(<PaymentTermScreen />))
+
+    expect(await screen.findByText('An, die Vorgabe von OpenGewerk.')).toBeTruthy()
+
+    serverSays('GET', '/settings/parameters', [...periods, codeSince('2026-09-22', 0)])
+    await userEvent.setup().click(screen.getByRole('button', { name: 'Ausschalten' }))
+
+    await waitFor(() => {
+      expect(calls.find((call) => call.method === 'POST')?.body).toEqual({
+        key: 'invoice.transfer_code',
+        from: '2026-09-22',
+        value: 0,
+        note: null,
+        over: null,
+      })
+    })
+    expect(await screen.findByText('Aus seit dem 22.09.2026.')).toBeTruthy()
+    // The payment term beside it stays what it was, and nobody sent one.
+    expect(screen.getByText(/^30 Tage/)).toBeTruthy()
+    expect(calls.filter((call) => call.method === 'POST')).toHaveLength(1)
+  })
+
+  it('says that a second change on one day begins the day after', async () => {
+    signedInAs('owner')
+    serverSays('GET', '/settings/parameters', [codeSince('2026-09-22', 0)])
+    render(inQueries(<PaymentTermScreen />))
+
+    expect(await screen.findByText('Aus seit dem 22.09.2026.')).toBeTruthy()
+    serverSays('GET', '/settings/parameters', [
+      codeSince('2026-09-22', 0),
+      codeSince('2026-09-23', 1),
+    ])
+    await userEvent.setup().click(screen.getByRole('button', { name: 'Einschalten' }))
+
+    expect(await screen.findByText('An ab dem 23.09.2026.')).toBeTruthy()
+    expect(calls.find((call) => call.method === 'POST')?.body).toMatchObject({
+      key: 'invoice.transfer_code',
+      from: '2026-09-23',
+      value: 1,
+    })
+  })
+
+  it('says why the server refused it only until the next attempt', async () => {
+    signedInAs('owner')
+    serverSays('POST', '/settings/parameters', { message: 'Das geht heute nicht.' }, 400)
+    render(inQueries(<PaymentTermScreen />))
+
+    await userEvent.setup().click(await screen.findByRole('button', { name: 'Ausschalten' }))
+    expect(await screen.findByText('Das geht heute nicht.')).toBeTruthy()
+
+    // The next one is on its way, and nobody knows yet how it ends.
+    const answered = globalThis.fetch
+
+    vi.stubGlobal('fetch', (input: RequestInfo, init?: RequestInit) =>
+      init?.method === 'POST' ? new Promise<Response>(() => undefined) : answered(input, init),
+    )
+    await userEvent.setup().click(screen.getByRole('button', { name: 'Ausschalten' }))
+    expect(await screen.findByRole('button', { name: 'Einen Moment' })).toBeTruthy()
+    expect(screen.queryByText('Das geht heute nicht.')).toBeNull()
+  })
+
+  it('says at once why the server refused it, while the settings are read anew', async () => {
+    signedInAs('owner')
+    serverSays('POST', '/settings/parameters', { message: 'Das hat schon jemand geändert.' }, 409)
+    render(inQueries(<PaymentTermScreen />))
+
+    const change = await screen.findByRole('button', { name: 'Ausschalten' })
+    const answered = globalThis.fetch
+
+    vi.stubGlobal('fetch', (input: RequestInfo, init?: RequestInit) =>
+      init?.method === 'POST' ? answered(input, init) : new Promise<Response>(() => undefined),
+    )
+    await userEvent.setup().click(change)
+    expect(await screen.findByText('Das hat schon jemand geändert.')).toBeTruthy()
+  })
+
+  it('is switched on again, and only by the owner', async () => {
+    signedInAs('owner')
+    serverSays('GET', '/settings/parameters', [codeSince('2026-09-01', 0)])
+
+    const { unmount } = render(inQueries(<PaymentTermScreen />))
+
+    await userEvent.setup().click(await screen.findByRole('button', { name: 'Einschalten' }))
+    await waitFor(() => {
+      expect(calls.find((call) => call.method === 'POST')?.body).toMatchObject({
+        key: 'invoice.transfer_code',
+        value: 1,
+      })
+    })
+    unmount()
+
+    signedInAs('office')
+    render(inQueries(<PaymentTermScreen />))
+    expect(await screen.findByText('Aus seit dem 01.09.2026.')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Einschalten' })).toBeNull()
+  })
+})
+
 describe('the payment term, as the owner sets it', () => {
   it('shows the default before anything was set, and saves a new term from today', async () => {
     signedInAs('owner')
