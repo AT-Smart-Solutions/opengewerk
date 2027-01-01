@@ -18,7 +18,7 @@ Daraus folgt die Frage: Womit spricht OpenGewerk FinTS, und wie weit reicht dies
 
 - Wer eine Instanz betreibt, soll keinen weiteren Dienst brauchen und keinem Dritten seine Umsätze geben.
 - Die Dateien der Bank sollen unverändert ankommen, damit derselbe Leser, dieselben Grenzen und dasselbe Archiv gelten wie beim eingelesenen Kontoauszug.
-- PIN und Anmeldename dürfen weder in ein Protokoll noch in eine Fehlermeldung geraten, auch dann nicht, wenn die Bank sie in ihrer Antwort wiederholt.
+- PIN und Anmeldename dürfen weder in ein Log des Servers noch in eine Fehlermeldung geraten, auch dann nicht, wenn die Bank sie in ihrer Antwort wiederholt. Im Änderungsprotokoll der Datenbank steht die PIN ebenfalls nicht, der Anmeldename dagegen schon, wie jeder Wert des Bankzugangs; wer das Protokoll in OpenGewerk liest, sieht nur, dass er gesetzt wurde.
 - Eine abgelehnte PIN soll nicht noch einmal gesendet werden, und nach zwei Abrufen mit unklarem Ausgang soll Schluss sein. Nach wenigen Versuchen sperrt die Bank den Zugang des Betriebs.
 - Die Lizenz muss zur AGPL-3.0 passen.
 - Was wenig gepflegt ist, muss sich austauschen lassen.

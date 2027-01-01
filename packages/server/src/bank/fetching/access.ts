@@ -129,7 +129,8 @@ const oneMoreTry = sql`least(${mostUnclearTries}::integer, ${bankAccesses.unclea
  * Writes down that the PIN is about to be sent, before the first message with
  * it: whatever happens to this server from here on, nobody signs in with the
  * same PIN until somebody has written down how it ended. False where nothing
- * may be sent, because the place is lost or another PIN is kept by now.
+ * may be sent, because the place is lost, another PIN is kept by now, or a
+ * refusal of this one was written late, behind the claim of the place.
  */
 export async function openLogin(
   tx: TenantTransaction,
@@ -139,13 +140,13 @@ export async function openLogin(
 ): Promise<boolean> {
   // The row first, as in `keepBankPin`: another PIN is there before or comes behind.
   const [own] = await tx
-    .select({ id: bankAccesses.id })
+    .select({ lockedAt: bankAccesses.lockedAt })
     .from(bankAccesses)
     .where(ownPlace(run))
     .for('update')
   const kept = await readSecret(tx, key, run.tenantId, 'bank_pin')
 
-  if (own === undefined || kept.state !== 'readable' || kept.value !== pin) {
+  if (own?.lockedAt !== null || kept.state !== 'readable' || kept.value !== pin) {
     return false
   }
 

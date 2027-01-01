@@ -58,7 +58,7 @@ describe('the balances of a statement', () => {
         ),
       ),
     ).toBeNull()
-    expect(fits(wrong.replace('<Bal>', '<Bal>').replace(/(<Bal>.*?)EUR/, '$1USD'))).toBeNull()
+    expect(fits(wrong.replace(/(<Bal>.*?)EUR/, '$1USD'))).toBeNull()
   })
 
   it('say nothing where there is more than one before or after, as with one for each day', () => {

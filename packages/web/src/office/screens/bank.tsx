@@ -211,12 +211,13 @@ export function BankScreen() {
   const [show, setShow] = useState<'open' | 'all'>('open')
   const [page, setPage] = useState(0)
   const [reading, setReading] = useState(false)
-  /** From the click until the page knows that it runs. */
+  /** From the click until the server has answered it. */
   const [starting, setStarting] = useState(false)
   /**
    * The fetch this page began: for whom, and from when on the server knows of
-   * it. Whoever clicked is not told that somebody did, and until the server
-   * says that it is over it runs, also where the page cannot be read again.
+   * it, by `performance.now()`. Whoever clicked is not told that somebody did,
+   * and until the server says that it is over it runs, also where the page
+   * cannot be read again.
    */
   const [own, setOwn] = useState<{
     readonly turn: ReturnType<typeof accountTurn>
@@ -231,7 +232,12 @@ export function BankScreen() {
   )
   const asked = useQuery({
     queryKey: [...bankKey, show, page],
-    queryFn: () => bank(show, page),
+    // With when it was asked: an answer may be under way for longer than a click.
+    queryFn: async () => {
+      const askedAt = performance.now()
+
+      return { ...(await bank(show, page)), askedAt }
+    },
     enabled: mayRead,
     // Payments, the journal and the cash book change it from many a screen: read afresh with each visit.
     staleTime: 0,
@@ -251,8 +257,7 @@ export function BankScreen() {
   // before says that none runs as well, and stays where the page cannot be read again.
   if (
     own !== null &&
-    (!stillTurn(own.turn) ||
-      (fetching !== undefined && !fetching.running && asked.dataUpdatedAt >= own.since))
+    (!stillTurn(own.turn) || (view?.fetching?.running === false && view.askedAt >= own.since))
   ) {
     setOwn(null)
   }
@@ -294,11 +299,14 @@ export function BankScreen() {
       await fetchFromBank()
 
       // Of another tenant since, it is let go above.
-      setOwn({ turn, since: Date.now() })
+      setOwn({ turn, since: performance.now() })
     } catch (error) {
       // One that runs already or a bank that said no: the page says so by itself once it is read again.
       problem = error instanceof RequestRefused && error.status === 409 ? null : sentenceOf(error)
     }
+
+    // Before the page is read again, which may take for ever: from here on `own` says that it runs.
+    setStarting(false)
 
     // Another tenant or another account since: the answer is about the one before.
     if (stillTurn(turn)) {
@@ -307,8 +315,6 @@ export function BankScreen() {
       setPage(0)
       await queries.invalidateQueries({ queryKey: bankKey })
     }
-
-    setStarting(false)
   }
 
   async function takeIn(files: readonly File[]) {

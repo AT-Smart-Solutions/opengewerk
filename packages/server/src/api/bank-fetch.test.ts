@@ -1026,16 +1026,38 @@ describe('the end of the server', () => {
     release()
     await end
     expect(await state()).toMatchObject({ running: false, last: { added: 5 } })
+  })
 
-    limits.bankMs = 50
+  it('goes on without a fetch that takes longer than a bank may', async () => {
+    let reached = () => {}
+    let release = () => {}
+    const scanning = new Promise<void>((resolve) => {
+      reached = resolve
+    })
+    // Held by something no limit of a message ends, so that only the limit of the end is left.
+    const held = new Promise<void>((resolve) => {
+      release = resolve
+    })
 
-    const silent = bank.hold('first')
+    whileScanning = () => {
+      reached()
 
+      return held
+    }
     expect(await click()).toBe(202)
-    await silent.reached
-    await fetches.beforeApplicationShutdown()
-    silent.release()
-    await fetches.settled()
+    await scanning
+    Object.assign(limits, { messageMs: 50, bankMs: 50 })
+
+    try {
+      const ended = fetches.beforeApplicationShutdown().then(() => 'ended')
+      const late = new Promise((resolve) => setTimeout(resolve, 3_000, 'still waiting'))
+
+      expect(await Promise.race([ended, late])).toBe('ended')
+      expect(await state()).toMatchObject({ running: true })
+    } finally {
+      release()
+      await fetches.settled()
+    }
   })
 })
 

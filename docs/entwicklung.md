@@ -65,12 +65,12 @@ Das baut die Oberfläche, legt in einer eigenen Datenbank `opengewerk_preview` e
 **Umsätze abrufen geht in der Vorschau von einer Übungsbank (#1461).** Sie liegt unter `packages/server/src/preview/practice-bank/`, spricht FinTS wie eine Bank, und alles an ihr ist erfunden. Nach dem ersten Bauen der Vorschau startet sie in einem Container, dessen Port nur dieser Rechner erreicht:
 
 ```bash
-docker run --rm --name practice-bank -p 127.0.0.1:55642:8080 -v "$PWD/packages/server:/app:ro" \
+docker run --detach --rm --name practice-bank -p 127.0.0.1:55642:8080 -v "$PWD/packages/server:/app:ro" \
   node:24-alpine node /app/preview-build/preview/practice-bank/main.js
 PREVIEW_BANK_URL=http://127.0.0.1:55642/ pnpm run preview
 ```
 
-Mit `PREVIEW_BANK_URL` hat der Beispielbetrieb einen Zugang zur Übungsbank, und die Seite „Bank“ zeigt „Jetzt abrufen“. Die Vorschau fragt genau diese Adresse und keine andere. Ohne die Variable sieht die Seite aus wie in einer Installation, in der es den Abruf noch nicht gibt.
+Mit `PREVIEW_BANK_URL` hat der Beispielbetrieb einen Zugang zur Übungsbank, und die Seite „Bank“ zeigt „Jetzt abrufen“. Die Vorschau fragt genau diese Adresse und keine andere. Die Übungsbank läuft im Hintergrund weiter, bis `docker stop practice-bank` sie beendet. Ohne die Variable sieht die Seite aus wie in einer Installation, in der es den Abruf noch nicht gibt.
 
 Wie die Seite aussieht, wenn ein Abruf nichts bringt, zeigt die Übungsbank auf Zuruf:
 

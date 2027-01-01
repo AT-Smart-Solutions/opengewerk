@@ -299,6 +299,23 @@ describe('a login that is about to go out', () => {
 })
 
 describe('the lock of an access', () => {
+  it('holds the PIN back from a fetch that had its place before the lock was written', async () => {
+    // Refused with the question, by when the login is closed, and the end not written in time.
+    const refused = await opened(await claimed())
+
+    await inside((tx) => closeLogin(tx, refused))
+
+    const next = await claimed(later(3), later(6))
+
+    expect(await inside((tx) => lockAccess(tx, key, refused, pin, later(4)))).toBe(true)
+    expect(await inside((tx) => openLogin(tx, key, next, pin))).toBe(false)
+    expect(await row()).toMatchObject({ loginOpen: false, lockedAt: later(4) })
+
+    // With another PIN the lock is gone, and with it what held this one back.
+    await inside((tx) => keepBankPin(tx, key, tenant, 'neu-1234'))
+    expect(await inside((tx) => openLogin(tx, key, next, 'neu-1234'))).toBe(true)
+  })
+
   it('is written late and without a place, too', async () => {
     const run = await claimed()
 

@@ -84,6 +84,13 @@ async function start(): Promise<void> {
     if (bankUrl !== null) {
       await plantBankAccess(database, tenant.id, address, bankUrl, today())
     }
+  } catch (error) {
+    // It listens by now, and would keep the process and the port after the
+    // message. What fails here must not hide why the start did.
+    await application.close().catch(() => undefined)
+    await database.close().catch(() => undefined)
+
+    throw error
   } finally {
     await admin.end()
   }

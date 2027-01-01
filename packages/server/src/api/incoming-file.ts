@@ -180,6 +180,15 @@ export class IncomingFiles {
       checked.push(await this.examined(identity, bytes, declared, accept))
     }
 
+    // Each was let in against the same room, as if it were the only one. With
+    // nothing to store a full volume is no reason to refuse.
+    if (documents.length > 0) {
+      await this.limits.room(
+        identity,
+        documents.reduce((sum, { byteLength }) => sum + byteLength, 0),
+      )
+    }
+
     const taken = []
 
     for (const { accepted, ...file } of checked) {

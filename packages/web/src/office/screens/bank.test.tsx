@@ -85,6 +85,8 @@ let declined: string | null
 let refusedWith: number
 /** What the answer to a change waits for. */
 let held: Promise<void> | null
+/** What the answer to a question waits for, by its path. */
+let slow: Map<string, Promise<void>>
 
 const mayAll = [
   'journal.read',
@@ -120,6 +122,7 @@ beforeEach(() => {
   declined = null
   refusedWith = 422
   held = null
+  slow = new Map()
   answers = new Map<string, unknown>([['/bank?show=open&page=0', view([row()])]])
   signedInAs(mayAll)
   vi.stubGlobal('fetch', (path: string, init?: RequestInit) => {
@@ -154,7 +157,7 @@ beforeEach(() => {
 
     const answer = method === 'GET' ? answers.get(path) : (answers.get(`${method} ${path}`) ?? null)
 
-    return (method === 'GET' ? Promise.resolve() : (held ?? Promise.resolve())).then(() =>
+    return ((method === 'GET' ? slow.get(path) : held) ?? Promise.resolve()).then(() =>
       method !== 'GET' && answer === null
         ? new Response(null, { status: 204 })
         : new Response(JSON.stringify(answer ?? {}), { status: answer === undefined ? 404 : 200 }),
@@ -1630,6 +1633,68 @@ describe('fetching from the bank', () => {
     await act(() => new Promise((done) => setTimeout(done, 2300)))
     expect(calls).toHaveLength(asked)
   }, 15_000)
+
+  it('takes no answer for the end of its fetch that was asked for before the click', async () => {
+    const all = '/bank?show=all&page=0'
+    const others = { name: /^Alle/ }
+    let answerAll = () => {}
+    let answerClick = () => {}
+
+    stands()
+    answers.set(all, view([row()], { fetching: never }))
+    shown(cache())
+    await screen.findByText('Noch nie abgerufen')
+    held = new Promise((resolve) => {
+      answerClick = resolve
+    })
+    slow.set(
+      all,
+      new Promise((resolve) => {
+        answerAll = resolve
+      }),
+    )
+    await userEvent.click(screen.getByRole('button', button))
+    // The others for the first time, before the server has taken the click.
+    await userEvent.click(screen.getByRole('button', others))
+    await waitFor(() => {
+      expect(calls.some((call) => call.path === all)).toBe(true)
+    })
+    stands({ running: true })
+    await act(async () => {
+      answerClick()
+      await new Promise((done) => setTimeout(done, 50))
+    })
+    // Back at them while that answer is under way, which says that none runs.
+    await userEvent.click(screen.getByRole('button', others))
+    await act(async () => {
+      answerAll()
+      await new Promise((done) => setTimeout(done, 50))
+    })
+    expect(screen.getByRole('button', running)).toBeTruthy()
+
+    // One asked for since says the same, and is right.
+    await screen.findByRole('button', button, { timeout: 4000 })
+  }, 15_000)
+
+  it('has its button back in the end where the page is never answered again', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+
+    try {
+      stands()
+      shown(cache())
+
+      const click = await screen.findByRole('button', button)
+
+      slow.set(path, new Promise(() => {}))
+      fireEvent.click(click)
+      await act(() => vi.advanceTimersByTimeAsync(17.5 * 60_000))
+      expect(screen.getByRole('button', running)).toBeTruthy()
+      await act(() => vi.advanceTimersByTimeAsync(3 * 60_000))
+      expect((screen.getByRole('button', button) as HTMLButtonElement).disabled).toBe(false)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 
   it('goes on with its own fetch where somebody looks at the others meanwhile', async () => {
     const all = '/bank?show=all&page=0'

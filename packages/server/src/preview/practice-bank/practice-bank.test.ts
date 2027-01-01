@@ -200,8 +200,26 @@ describe('the practice bank', () => {
       'refused_pin',
       'unreadable_login',
     ])
+    // With the login and the PIN that are good: nothing but the case refuses them.
+    const signedIn = async () => {
+      const answer = await new FinTSClient(
+        FinTSConfig.forFirstTimeUse(
+          'UEBUNG',
+          '1',
+          bank.address,
+          practiceBankCode,
+          practiceLogin,
+          pin,
+        ),
+      ).synchronize()
+
+      return [answer.success, answer.bankAnswers.some(({ code }) => code === 9942)]
+    }
+
     expect(await choose('refused_pin')).toBe(204)
-    expect(await posted("HKIDN:3:2+280:12030000+u+0+1'HKSYN:4:3+0'")).toContain('9942')
+    expect(await signedIn()).toEqual([false, true])
+    expect(await choose('fine')).toBe(204)
+    expect(await signedIn()).toEqual([true, false])
     expect(await choose('no_camt')).toBe(204)
     expect((await fetched({})).config.isTransactionSupported('HKCAZ')).toBe(true)
     // Each begins from a bank without a fault: nothing of the one before is left.
@@ -290,7 +308,11 @@ describe('the practice bank', () => {
   })
 
   it('refuses a message with the number or the length of another', async () => {
-    expect(await posted("HKIDN:3:2+280:12030000+u+0+1'", 2)).toContain('9800')
+    const wrong = 'Nummer oder Länge der Nachricht stimmt nicht.'
+
+    // The login is refused as well, with 9800 too: what tells them apart is the reason.
+    expect(await posted("HKIDN:3:2+280:12030000+u+0+1'")).not.toContain(wrong)
+    expect(await posted("HKIDN:3:2+280:12030000+u+0+1'", 2)).toContain(wrong)
 
     const answer = await fetch(bank.address, {
       method: 'POST',
@@ -299,7 +321,7 @@ describe('the practice bank', () => {
       ).toString('base64'),
     })
 
-    expect(Buffer.from(await answer.text(), 'base64').toString('latin1')).toContain('9800')
+    expect(Buffer.from(await answer.text(), 'base64').toString('latin1')).toContain(wrong)
   })
 
   it('stops with a connection open that it never answered', async () => {
