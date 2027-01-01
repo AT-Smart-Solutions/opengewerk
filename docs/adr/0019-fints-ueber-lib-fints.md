@@ -1,6 +1,6 @@
 ---
-status: vorgeschlagen
-date: 2026-12-30
+status: angenommen
+date: 2027-01-02
 decision-makers: Projektleitung OpenGewerk
 consulted: Feature-Gliederung v2.141, ADR 0009, Issue #1461
 informed: Mitwirkende der Organisation opengewerk
@@ -32,7 +32,7 @@ Daraus folgt die Frage: Womit spricht OpenGewerk FinTS, und wie weit reicht dies
 
 ## Entscheidung
 
-Vorgeschlagen: **Option 1**. Option 2 braucht einen weiteren Container mit einer Java-Laufzeit, der die PIN ebenfalls sieht. Option 3 kostet am meisten und bringt die Fehler zurück, die eine Bibliothek schon hinter sich hat. Option 4 gibt die Umsätze des Betriebs an einen Dritten.
+Gewählt: **Option 1**. Option 2 braucht einen weiteren Container mit einer Java-Laufzeit, der die PIN ebenfalls sieht. Option 3 kostet am meisten und bringt die Fehler zurück, die eine Bibliothek schon hinter sich hat. Option 4 gibt die Umsätze des Betriebs an einen Dritten.
 
 - **Genau eine Fassung.** In `packages/server/package.json` steht `1.7.0` ohne `^`. Eine neue Fassung ist eine bewusste Änderung mit einem Blick in den Quelltext und den Tests gegen die Übungsbank.
 - **Eine Datei kennt die Bibliothek**, `packages/server/src/bank/fetching/fints.ts`. Hinaus gehen nur die Dateien der Bank oder eine Art von Ausgang mit den Codes der Bank, nie ein Satz der Bank und nie ein Fehler der Bibliothek.

@@ -26,7 +26,7 @@ Die Dokumente folgen dem [MADR-Format](https://adr.github.io/madr/), auf Deutsch
 | [0016](0016-personen-im-fundament.md) | Personen im Fundament | angenommen |
 | [0017](0017-demo-als-eigenes-abbild.md) | Die Demo als eigenes Abbild im selben Repository | angenommen |
 | [0018](0018-landesrecht-im-fundament.md) | Landesrecht im Fundament | angenommen |
-| [0019](0019-fints-ueber-lib-fints.md) | FinTS über lib-fints | vorgeschlagen |
+| [0019](0019-fints-ueber-lib-fints.md) | FinTS über lib-fints | angenommen |
 
 ## Der Tech-Stack auf einen Blick
 
