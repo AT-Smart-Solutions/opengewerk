@@ -4,6 +4,7 @@ import { and, eq, isNull, lt, lte, or, sql } from 'drizzle-orm'
 
 import { bankAccesses } from '../../database/schema/index.js'
 import { keepSecret, readSecret } from '../../secrets/store.js'
+import type { Days } from './period.js'
 
 /**
  * The access of a business to its bank (#1461), one for each business: whom
@@ -222,9 +223,31 @@ export type RunResult =
       readonly added: number
       /** Null where the bank said nothing to tell it by: what was known before stays. */
       readonly balanceDiffers: boolean | null
-      readonly gap: boolean
+      /** The days nobody asked for and the bank does not give any more. */
+      readonly missing: Days | null
       readonly systemId: string | null
     }
+
+/**
+ * Days that are missing, with those that were missing already. They stay
+ * until somebody says that they are read in: no later fetch brings them. From
+ * the first to the last, so that there may be days between that are there.
+ */
+const missingWith = ({ from, until }: Days) => ({
+  missingFrom: sql`least(${bankAccesses.missingFrom}, ${from}::date)`,
+  missingUntil: sql`greatest(${bankAccesses.missingUntil}, ${until}::date)`,
+})
+
+/**
+ * Forgets the days that are missing, because somebody has read them in. Only
+ * those that person was shown: what came since is still to be read in.
+ */
+export async function forgetMissing(tx: TenantTransaction, { from, until }: Days): Promise<void> {
+  await tx
+    .update(bankAccesses)
+    .set({ missingFrom: null, missingUntil: null })
+    .where(and(eq(bankAccesses.missingFrom, from), eq(bankAccesses.missingUntil, until)))
+}
 
 const triesAfter = (run: Run, tries: Tries) =>
   ({
@@ -257,7 +280,7 @@ export async function finishRun(
         ? {
             lastSucceededAt: now,
             lastAdded: result.added,
-            lastGap: result.gap,
+            ...(result.missing === null ? {} : missingWith(result.missing)),
             ...(result.balanceDiffers === null
               ? {}
               : { lastBalanceDiffers: result.balanceDiffers }),

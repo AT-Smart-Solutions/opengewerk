@@ -55,6 +55,8 @@ Vorgeschlagen: **Option 1**. Option 2 braucht einen weiteren Container mit einer
 - Schlecht, weil zwei Störungen hintereinander sperren, auch wenn die PIN stimmt.
 - Schlecht, weil ein Abruf auch dann nichts bringt, wenn nur die Frage nach den Konten ohne Antwort bleibt. Die Umsätze ließen sich auch ohne sie holen, aber nur mit weiteren Nachrichten mit PIN.
 - Schlecht, weil eine Bank, die auf die Frage ohne PIN nie antwortet, nach einer Störung erst mit einer neu gespeicherten PIN wieder gefragt wird. Ob es solche Banken gibt, ist nicht bekannt.
+- Schlecht, weil Umsätze doppelt ankommen können: Erkannt werden sie an der Nummer der Bank. Vergibt eine Bank bei jedem Abruf neue Nummern, kommen die letzten zehn Tage vor dem vorigen Abruf jedes Mal noch einmal. Ob es solche Banken gibt, ist nicht bekannt.
+- Schlecht, weil eine Bank nur eine begrenzte Zeit zurück Auskunft gibt. Liegt der Starttag oder der letzte Abruf davor, fehlen Tage, die kein späterer Abruf bringt. Die Seite nennt sie (`missing_from`, `missing_until`), bis jemand sagt, dass sie eingelesen sind. OpenGewerk schließt das nicht selbst aus einem Kontoauszug, weil nicht jeder nennt, welche Tage er umfasst, und ein Tag ohne Umsatz aussieht wie einer, der fehlt.
 - Schlecht, weil kein Abruf möglich ist, wo der Server nur über einen Proxy ins Internet kommt.
 - Schlecht, weil eine Installation eine eigene Registrierungsnummer für das Produkt braucht, die es noch nicht gibt.
 

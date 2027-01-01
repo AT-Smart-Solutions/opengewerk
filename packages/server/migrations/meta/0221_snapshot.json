@@ -17684,9 +17684,15 @@
           "primaryKey": false,
           "notNull": false
         },
-        "last_gap": {
-          "name": "last_gap",
-          "type": "boolean",
+        "missing_from": {
+          "name": "missing_from",
+          "type": "date",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "missing_until": {
+          "name": "missing_until",
+          "type": "date",
           "primaryKey": false,
           "notNull": false
         },
@@ -17787,6 +17793,10 @@
         "bank_accesses_named": {
           "name": "bank_accesses_named",
           "value": "char_length(\"bank_accesses\".\"bank_name\") between 1 and 100"
+        },
+        "bank_accesses_missing_days": {
+          "name": "bank_accesses_missing_days",
+          "value": "(\"bank_accesses\".\"missing_from\" is null and \"bank_accesses\".\"missing_until\" is null) or (\"bank_accesses\".\"missing_from\" is not null and \"bank_accesses\".\"missing_until\" is not null and \"bank_accesses\".\"missing_from\" <= \"bank_accesses\".\"missing_until\")"
         },
         "bank_accesses_tries_counted": {
           "name": "bank_accesses_tries_counted",

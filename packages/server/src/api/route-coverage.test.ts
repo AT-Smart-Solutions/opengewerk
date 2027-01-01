@@ -68,6 +68,7 @@ describe('every route', () => {
 
     expect(names(withBank).filter((name) => !names(controllers).includes(name))).toEqual([
       'POST /bank/fetch',
+      'POST /bank/missing-days/read-in',
     ])
     expect(undeclared(routesOf(withBank)).map((route) => route.name)).toEqual([])
     expect(routesOf(withBank).find(({ name }) => name === 'POST /bank/fetch')).toMatchObject({

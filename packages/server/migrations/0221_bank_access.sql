@@ -1,7 +1,8 @@
 -- The access of a business to its bank (#1461): whom to ask, with which login
 -- and from which day on, the place of the fetch that runs, whether its login
 -- is still open, how many tries in a row were unclear, the lock after a
--- refused one, and how the last fetch ended. One for each business so far.
+-- refused one, how the last fetch ended, and from when to when the bank did
+-- not give all days any more. One for each business so far.
 --
 -- The PIN lies sealed in `secrets` under the new purpose `bank_pin`, which is
 -- added and not used here: all pending migrations run in one transaction,
@@ -31,7 +32,8 @@ CREATE TABLE "bank_accesses" (
 	"last_succeeded_at" timestamp with time zone,
 	"last_added" integer,
 	"last_balance_differs" boolean,
-	"last_gap" boolean,
+	"missing_from" date,
+	"missing_until" date,
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
 	"updated_at" timestamp with time zone DEFAULT now() NOT NULL,
 	"version" integer DEFAULT 1 NOT NULL,
@@ -42,6 +44,7 @@ CREATE TABLE "bank_accesses" (
 	CONSTRAINT "bank_accesses_tenant_id_key" UNIQUE("tenant_id","id"),
 	CONSTRAINT "bank_accesses_one_per_business" UNIQUE("tenant_id"),
 	CONSTRAINT "bank_accesses_named" CHECK (char_length("bank_accesses"."bank_name") between 1 and 100),
+	CONSTRAINT "bank_accesses_missing_days" CHECK (("bank_accesses"."missing_from" is null and "bank_accesses"."missing_until" is null) or ("bank_accesses"."missing_from" is not null and "bank_accesses"."missing_until" is not null and "bank_accesses"."missing_from" <= "bank_accesses"."missing_until")),
 	CONSTRAINT "bank_accesses_tries_counted" CHECK ("bank_accesses"."unclear_tries" between 0 and 2),
 	CONSTRAINT "bank_accesses_failure_known" CHECK ("last_failure" in ('refused', 'approval', 'no_camt', 'no_account', 'unreachable', 'no_answer', 'unreadable', 'failed'))
 );

@@ -16,8 +16,8 @@ const asked = (change: Partial<Parameters<typeof fetchFrom>[0]> = {}) =>
 
 describe('the day a fetch begins with', () => {
   it('is the start day at first, today included', () => {
-    expect(asked()).toEqual({ from: '2026-12-01', gap: false })
-    expect(asked({ startDay: day('2026-12-29') })).toEqual({ from: '2026-12-29', gap: false })
+    expect(asked()).toEqual({ from: '2026-12-01', missing: null })
+    expect(asked({ startDay: day('2026-12-29') })).toEqual({ from: '2026-12-29', missing: null })
   })
 
   it('is no day where the start is still to come', () => {
@@ -25,32 +25,42 @@ describe('the day a fetch begins with', () => {
   })
 
   it('is ten days before the last success, but never before the start day', () => {
-    expect(asked({ lastSuccess: day('2026-12-28') })).toEqual({ from: '2026-12-18', gap: false })
-    expect(asked({ lastSuccess: day('2026-12-05') })).toEqual({ from: '2026-12-01', gap: false })
+    expect(asked({ lastSuccess: day('2026-12-28') })).toEqual({ from: '2026-12-18', missing: null })
+    expect(asked({ lastSuccess: day('2026-12-05') })).toEqual({ from: '2026-12-01', missing: null })
+  })
+
+  it('misses no day before the start day, also where the last success was before it', () => {
+    expect(asked({ startDay: day('2026-12-10'), lastSuccess: day('2026-12-01') })).toEqual({
+      from: '2026-12-10',
+      missing: null,
+    })
+    expect(
+      asked({ startDay: day('2026-11-01'), lastSuccess: day('2026-10-01'), maxDays: 30 }),
+    ).toEqual({ from: '2026-11-29', missing: { from: '2026-11-01', until: '2026-11-28' } })
   })
 
   it('is as far back as the bank lets anybody ask, and says that days are missing', () => {
     // 390 days before the 29th of December 2026.
     expect(asked({ startDay: day('2025-01-01'), maxDays: 390 })).toEqual({
       from: '2025-12-04',
-      gap: true,
+      missing: { from: '2025-01-01', until: '2025-12-03' },
     })
     expect(asked({ startDay: day('2025-12-04'), maxDays: 390 })).toEqual({
       from: '2025-12-04',
-      gap: false,
+      missing: null,
     })
   })
 
-  it('leaves no gap where the last success lies within what the bank gives', () => {
+  it('misses no day where the last success lies within what the bank gives', () => {
     const since = { startDay: day('2026-01-01'), maxDays: 30 }
 
     expect(asked({ ...since, lastSuccess: day('2026-11-29') })).toEqual({
       from: '2026-11-29',
-      gap: false,
+      missing: null,
     })
     expect(asked({ ...since, lastSuccess: day('2026-11-28') })).toEqual({
       from: '2026-11-29',
-      gap: true,
+      missing: { from: '2026-11-28', until: '2026-11-28' },
     })
   })
 

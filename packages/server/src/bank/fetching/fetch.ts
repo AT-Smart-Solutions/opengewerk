@@ -39,6 +39,7 @@ import {
   closeLogin,
   type FetchFailure,
   finishRun,
+  forgetMissing,
   isLastTry,
   isLocked,
   isRunning,
@@ -52,7 +53,7 @@ import {
   type Tries,
 } from './access.js'
 import { alwaysLock, askBank, type Asked, bankIsThere, messageWaitMs } from './fints.js'
-import { fetchFrom } from './period.js'
+import { type Days, fetchFrom } from './period.js'
 
 /**
  * What fetching transactions from a bank takes (#1461). An instance hands in
@@ -100,6 +101,8 @@ export interface FetchingView {
   /** The bank left one try without an answer, and is not asked again if it does so once more. */
   readonly lastTry: boolean
   readonly balanceDiffers: boolean
+  /** From when to when there are days the bank gives no more, until somebody has read them in. */
+  readonly missing: Days | null
 }
 
 /** An end the database did not take, with all it needs to be written later. */
@@ -276,7 +279,16 @@ export class BankFetches implements BeforeApplicationShutdown {
           failure: failureOf(access, this.now()),
           lastTry: isLastTry(access, this.now()),
           balanceDiffers: access.lastBalanceDiffers ?? false,
+          missing:
+            access.missingFrom === null || access.missingUntil === null
+              ? null
+              : { from: access.missingFrom, until: access.missingUntil },
         }
+  }
+
+  /** Takes down that somebody has read in the days that were missing. */
+  async missingReadIn(identity: RequestIdentity, days: Days): Promise<void> {
+    await this.database.forTenant(identity, (tx) => forgetMissing(tx, days))
   }
 
   /** Starts a fetch, or says why there is none. Nobody has been asked anything by then. */
@@ -407,7 +419,7 @@ export class BankFetches implements BeforeApplicationShutdown {
     pin: string,
     startedAt: Date,
   ): Promise<void> {
-    let gap = false
+    let missing: Days | null = null
     // Whether the bank had taken the login, so that what it refuses then is the question.
     let signedIn = false
     const today = todayInGermany(startedAt)
@@ -423,7 +435,7 @@ export class BankFetches implements BeforeApplicationShutdown {
         throw new Error('A fetch began before its first day.')
       }
 
-      gap = period.gap
+      missing = period.missing
 
       return period.from
     })
@@ -497,7 +509,7 @@ export class BankFetches implements BeforeApplicationShutdown {
         {
           failure: null,
           added,
-          gap,
+          missing,
           systemId: answer.systemId,
           // One that does not fit is enough; none that could be told leaves it as it was.
           balanceDiffers: fits.includes(false) ? true : fits.includes(true) ? false : null,

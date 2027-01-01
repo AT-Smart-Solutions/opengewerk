@@ -36,6 +36,11 @@ export interface BankTransactionRow {
   readonly cashLines: readonly CashOnTheWay[]
 }
 
+export interface MissingDays {
+  readonly from: IsoDate
+  readonly until: IsoDate
+}
+
 /** How fetching from the bank stands (#1461), and how it went last. */
 export interface BankFetching {
   readonly running: boolean
@@ -48,6 +53,8 @@ export interface BankFetching {
   /** The bank left one try without an answer, and is not asked again if it does so once more. */
   readonly lastTry: boolean
   readonly balanceDiffers: boolean
+  /** From when to when there are days the bank gives no more, until somebody has read them in. */
+  readonly missing: MissingDays | null
 }
 
 export interface BankView {
@@ -94,6 +101,14 @@ export function readStatement(
 /** Starts a fetch from the bank. How it goes is in the next answer of `bank`. */
 export function fetchFromBank(): Promise<unknown> {
   return request('/bank/fetch', { method: 'POST', body: '{}' })
+}
+
+/** Says that the days are read in which the bank did not give any more. */
+export function missingDaysReadIn({ from, until }: MissingDays): Promise<unknown> {
+  return request('/bank/missing-days/read-in', {
+    method: 'POST',
+    body: JSON.stringify({ from, until }),
+  })
 }
 
 const one = (id: string) => `/bank/transactions/${encodeURIComponent(id)}`

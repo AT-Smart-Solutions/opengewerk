@@ -302,6 +302,7 @@ describe('a click', () => {
       failure: null,
       lastTry: false,
       balanceDiffers: false,
+      missing: null,
     })
     expect(await fetched()).toEqual({
       running: false,
@@ -310,6 +311,7 @@ describe('a click', () => {
       failure: null,
       lastTry: false,
       balanceDiffers: false,
+      missing: null,
     })
 
     const { transactions: rows, total } = await page()
@@ -599,20 +601,65 @@ describe('the start day', () => {
     expect((await state()).running).toBe(false)
   })
 
-  it('moves on with each success, ten days back, and says where days are missing', async () => {
+  it('moves on with each success, ten days back', async () => {
     await change("start_day = '2026-01-01', last_succeeded_at = '2026-12-20T12:00:00Z'")
-    await fetched()
+    expect((await fetched()).missing).toBeNull()
     expect(bank.lastFrom).toBe('2026-12-10')
+  })
+})
 
-    const gap = async () =>
-      (await admin.query<{ gap: boolean }>('select last_gap as gap from bank_accesses')).rows[0]
-        ?.gap
+describe('days the bank gives no more', () => {
+  const since = { from: '2026-01-01', until: '2026-11-28' }
+  const readDays = (days: Body, status = 204, who = owner) =>
+    request(app.getHttpServer())
+      .post('/bank/missing-days/read-in')
+      .set('x-test-identity', who)
+      .send(days)
+      .expect(status)
 
-    expect(await gap()).toBe(false)
-    await change('last_succeeded_at = null')
-    await fetched({ maxDays: 30 })
+  it('are named until somebody says that they are read in, whatever is fetched since', async () => {
+    await change("start_day = '2026-01-01'")
+    expect(await fetched({ maxDays: 30 })).toMatchObject({ failure: null, missing: since })
     expect(bank.lastFrom).toBe('2026-11-29')
-    expect(await gap()).toBe(true)
+
+    // The next one works and asks for no day too early: these are still missing.
+    expect(await fetched({ maxDays: 30 })).toMatchObject({ failure: null, missing: since })
+    expect(await fetched({ refuses: { at: 'first', codes: [9075] } })).toMatchObject({
+      failure: 'approval',
+      missing: since,
+    })
+
+    // A statement alone does not say that it has them all.
+    await readIn([paid({ on: '2026-03-01' })])
+    expect((await state()).missing).toEqual(since)
+
+    await readDays(since)
+    expect((await state()).missing).toBeNull()
+    expect((await fetched({ maxDays: 30, refuses: null })).missing).toBeNull()
+  })
+
+  it('go from the first to the last where more are missing later', async () => {
+    await change(
+      "start_day = '2026-01-01', last_succeeded_at = '2026-11-20T12:00:00Z', missing_from = '2026-02-01', missing_until = '2026-03-01'",
+    )
+    expect((await fetched({ maxDays: 30 })).missing).toEqual({
+      from: '2026-02-01',
+      until: '2026-11-28',
+    })
+
+    // Said of what the page had shown before: the later ones are still to be read in.
+    await readDays({ from: '2026-02-01', until: '2026-03-01' })
+    expect((await state()).missing).not.toBeNull()
+  })
+
+  it('are forgotten for a day of the calendar, and by whoever may read a statement in', async () => {
+    await change('missing_from = $1, missing_until = $2', since.from, since.until)
+    await readDays({}, 400)
+    await readDays({ ...since, until: '2026-02-30' }, 400)
+    await readDays(since, 403, as(north.id, 'technician'))
+    // Of another business, which has none.
+    await readDays(since, 204, as(south.id, 'owner'))
+    expect((await state()).missing).toEqual(since)
   })
 })
 
@@ -1274,6 +1321,7 @@ describe('how a fetch ended, as the page is told', () => {
         // Wherever the bank left the PIN without an answer, or with one nobody can read.
         lastTry: unclear.has(what) && lock === null,
         balanceDiffers: false,
+        missing: null,
       })
 
       if (failure !== null) {

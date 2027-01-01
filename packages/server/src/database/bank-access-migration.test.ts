@@ -1,16 +1,12 @@
-import { readFileSync } from 'node:fs'
-import { join } from 'node:path'
-
 import { newId } from '@opengewerk/platform-server'
 import type { Pool, PoolClient } from 'pg'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 
-import { migrationsFolder } from './migrations.js'
-import { connect, resetToMigrated, rollbackTo } from './test-database.js'
+import { readMigrationIndex, runMigrations } from './migrations.js'
+import { connect, ownerDatabaseUrl, resetSchema, rollbackTo } from './test-database.js'
 
 /** 0221 (#1461) and its rollback, with an access, its PIN and what was fetched already. */
 
-const forward = readFileSync(join(migrationsFolder, '0221_bank_access.sql'), 'utf8')
 const rollback = rollbackTo('0221_bank_access.sql')
 const tenant = newId<'tenant'>()
 
@@ -18,7 +14,9 @@ let admin: Pool
 
 beforeAll(async () => {
   admin = await connect()
-  await resetToMigrated()
+  await resetSchema(admin)
+  // As an installation does it: the migrations as the owner of the tables, a rollback as the superuser.
+  await runMigrations(ownerDatabaseUrl())
   await admin.query('insert into tenants (id, name) values ($1, $2)', [tenant, 'Elektro Nord GmbH'])
 })
 
@@ -92,11 +90,18 @@ describe('the rollback of the access to the bank', () => {
     })
   })
 
-  it('can be followed by the migration again', async () => {
-    await trying(async (client) => {
-      await client.query(rollback)
-      await client.query(forward)
+  it('can be followed by the next update, which runs as the owner of the tables', async () => {
+    const first = readMigrationIndex().find(({ tag }) => tag === '0221_bank_access')
 
+    // As docs/entwicklung.md says it: what was done and that it was, both or neither.
+    await admin.query(
+      `begin; ${rollback};
+       delete from drizzle.__drizzle_migrations where created_at >= ${String(first?.when)};
+       commit;`,
+    )
+    await runMigrations(ownerDatabaseUrl())
+
+    await trying(async (client) => {
       expect(await listed(client, purposes)).toEqual([
         'smtp_password',
         'site_access',
@@ -129,6 +134,24 @@ describe('the access to the bank', () => {
         client.query("update bank_accesses set last_failure = 'PIN 4711 falsch'"),
       ).rejects.toThrow(/bank_accesses_failure_known/)
     })
+  })
+
+  it('knows both ends of the days that are missing or none, and in their order', async () => {
+    for (const [from, until] of [
+      ['2026-01-01', null],
+      [null, '2026-01-01'],
+      ['2026-01-02', '2026-01-01'],
+    ]) {
+      await trying(async (client) => {
+        await client.query(access, [tenant])
+        await expect(
+          client.query('update bank_accesses set missing_from = $1, missing_until = $2', [
+            from,
+            until,
+          ]),
+        ).rejects.toThrow(/bank_accesses_missing_days/)
+      })
+    }
   })
 
   it('counts no more unclear tries than two, and none to begin with', async () => {

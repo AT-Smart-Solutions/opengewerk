@@ -1279,6 +1279,7 @@ describe('fetching from the bank', () => {
     failure: null,
     lastTry: false,
     balanceDiffers: false,
+    missing: null,
   }
   /** Noon today, whatever today is. */
   const at = new Date(new Date().setHours(12, 0, 0, 0)).toISOString()
@@ -1523,6 +1524,47 @@ describe('fetching from the bank', () => {
     shown()
     await screen.findByText(somebody)
     expect(told()).toEqual([somebody])
+  })
+
+  it('names the days that are missing until somebody says that they are read in', async () => {
+    const last = { at, added: 5 }
+    const missing = { from: '2026-01-01' as never, until: '2026-11-28' as never }
+    const sentence =
+      'Für einige Tage vom 01.01.2026 bis 28.11.2026 hat die Bank keine Umsätze mehr geliefert.'
+    const advice = 'Bitte lies für diese Zeit einen Kontoauszug ein.'
+    const readIn = { name: 'Ist eingelesen' }
+
+    // Also while another fetch runs, which does not bring them.
+    stands({ last, missing, running: true })
+    shown()
+    await screen.findByText(`${sentence} ${advice}`)
+    cleanup()
+
+    stands({ last, missing })
+    shown()
+
+    const click = await screen.findByRole('button', readIn)
+
+    declined = 'Das ging nicht.'
+    await userEvent.click(click)
+    expect((await screen.findByRole('alert')).textContent).toBe(declined)
+    expect(said()).toContain(sentence)
+
+    declined = null
+    stands({ last })
+    await userEvent.click(screen.getByRole('button', readIn))
+    await waitFor(() => {
+      expect(said()).not.toContain(sentence)
+    })
+    expect(sent().at(-1)).toEqual(['POST', '/bank/missing-days/read-in', missing])
+    cleanup()
+
+    signedInAs(['journal.read'])
+    stands({ last, missing: { from: missing.until, until: missing.until } })
+    shown()
+    await screen.findByText('Für den 28.11.2026 hat die Bank keine Umsätze mehr geliefert.')
+    expect(said()).not.toContain(advice)
+    expect(screen.queryByRole('button', readIn)).toBeNull()
   })
 
   it('says that somebody else fetches, until that is through', async () => {

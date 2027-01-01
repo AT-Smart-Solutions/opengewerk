@@ -103,7 +103,7 @@ const done = {
   failure: null,
   added: 5,
   balanceDiffers: false,
-  gap: false,
+  missing: null,
   systemId: 'S-1',
 } as const
 

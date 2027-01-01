@@ -255,6 +255,9 @@ export const fetchFailures = [
  * `unclearTries` counts the fetches in a row that sent the PIN and were not
  * told what the bank made of it. With two of them the access counts as locked
  * as well.
+ *
+ * Between `missingFrom` and `missingUntil` are days the bank did not give any
+ * more. They stand until somebody says that they are read in.
  */
 export const bankAccesses = pgTable(
   'bank_accesses',
@@ -277,7 +280,8 @@ export const bankAccesses = pgTable(
     lastSucceededAt: timestamp('last_succeeded_at', { withTimezone: true }),
     lastAdded: integer('last_added'),
     lastBalanceDiffers: boolean('last_balance_differs'),
-    lastGap: boolean('last_gap'),
+    missingFrom: date('missing_from').$type<IsoDate>(),
+    missingUntil: date('missing_until').$type<IsoDate>(),
     ...timestamps,
     ...syncColumns,
   },
@@ -286,6 +290,10 @@ export const bankAccesses = pgTable(
     unique('bank_accesses_tenant_id_key').on(table.tenantId, table.id),
     unique('bank_accesses_one_per_business').on(table.tenantId),
     check('bank_accesses_named', sql`char_length(${table.bankName}) between 1 and 100`),
+    check(
+      'bank_accesses_missing_days',
+      sql`(${table.missingFrom} is null and ${table.missingUntil} is null) or (${table.missingFrom} is not null and ${table.missingUntil} is not null and ${table.missingFrom} <= ${table.missingUntil})`,
+    ),
     check('bank_accesses_tries_counted', sql`${table.unclearTries} between 0 and 2`),
     check(
       'bank_accesses_failure_known',

@@ -1020,7 +1020,8 @@ export const auditTables: Readonly<Record<string, AuditTableWords>> = {
       last_succeeded_at: 'Letzter gelungener Abruf',
       last_added: 'Neue Umsätze',
       last_balance_differs: 'Saldo passt nicht',
-      last_gap: 'Lücke im Zeitraum',
+      missing_from: 'Fehlende Tage ab',
+      missing_until: 'Fehlende Tage bis',
     },
   },
   payroll_settings: {

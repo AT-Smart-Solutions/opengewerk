@@ -63,6 +63,8 @@ import {
   bookProposal,
   fetchFromBank,
   letGo,
+  type MissingDays,
+  missingDaysReadIn,
   readStatement,
   removeBankRule,
   renameBankAccount,
@@ -189,7 +191,48 @@ function Fetched({
           mit deinem Kontoauszug.
         </NoteBox>
       )}
+      {fetching.missing === null ? null : <Missing days={fetching.missing} mayWrite={advised} />}
     </div>
+  )
+}
+
+/**
+ * Days the bank gives no more, which no later fetch brings (#1461). It stays
+ * until somebody says that they are read in: not every statement says from
+ * when to when it goes, and a day without a transaction looks like one that
+ * is missing.
+ */
+function Missing({ days, mayWrite }: { readonly days: MissingDays; readonly mayWrite: boolean }) {
+  const { problem, busy, change } = useBankChange()
+  const when =
+    days.from === days.until
+      ? `Für den ${date(days.from)}`
+      : `Für einige Tage vom ${date(days.from)} bis ${date(days.until)}`
+
+  return (
+    <>
+      <NoteBox
+        tone="waiting"
+        icon={TriangleAlert}
+        action={
+          mayWrite ? (
+            <Button
+              size="small"
+              disabled={busy}
+              onClick={() => {
+                void change(() => missingDaysReadIn(days))
+              }}
+            >
+              Ist eingelesen
+            </Button>
+          ) : undefined
+        }
+      >
+        {`${when} hat die Bank keine Umsätze mehr geliefert.`}
+        {mayWrite ? ' Bitte lies für diese Zeit einen Kontoauszug ein.' : null}
+      </NoteBox>
+      <Problem text={problem} />
+    </>
   )
 }
 

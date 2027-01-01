@@ -355,6 +355,8 @@ describe('what the practice bank is made of', () => {
   it('is Node and the statements of the tests, because its container has nothing else', () => {
     const seen = new Set<string>()
     const foreign: string[] = []
+    // With the same sign on every system: Windows has another one.
+    const named = (file: string) => relative(folder, file).replaceAll('\\', '/')
     const walk = (file: string) => {
       if (seen.has(file)) {
         return
@@ -366,7 +368,7 @@ describe('what the practice bank is made of', () => {
         if (name.startsWith('.')) {
           walk(join(dirname(file), name.replace(/\.js$/, '.ts')))
         } else if (!isBuiltin(name)) {
-          foreign.push(`${relative(folder, file)}: ${name}`)
+          foreign.push(`${named(file)}: ${name}`)
         }
       }
     }
@@ -374,7 +376,7 @@ describe('what the practice bank is made of', () => {
     walk(join(folder, 'main.ts'))
 
     expect(foreign).toEqual([])
-    expect([...seen].map((file) => relative(folder, file)).sort()).toEqual([
+    expect([...seen].map(named).sort()).toEqual([
       '../../bank/test-camt.ts',
       '../refuse-production.ts',
       'main.ts',

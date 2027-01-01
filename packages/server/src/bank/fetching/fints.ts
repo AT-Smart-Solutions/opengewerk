@@ -358,13 +358,15 @@ function connect(client: FinTSClient, connection: Connection): void {
 }
 
 /** The errors among the codes of a login, but for those that say no more than that it wants an approval. */
-const errorsAtLogin = (codes: readonly number[]): readonly number[] =>
-  codes.filter(
+function errorsAtLogin(codes: readonly number[]): readonly number[] {
+  // Once and not for each code: a bank may send hundreds of thousands.
+  const approval = codes.includes(strongLogin)
+
+  return codes.filter(
     (code) =>
-      code >= firstError &&
-      code !== strongLogin &&
-      !(codes.includes(strongLogin) && pointsElsewhere.has(code)),
+      code >= firstError && code !== strongLogin && !(approval && pointsElsewhere.has(code)),
   )
+}
 
 /**
  * Whether the PIN may have been refused in a dialog, by what came over the
