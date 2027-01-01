@@ -1,4 +1,4 @@
--- Rolling the access to the bank back to how 0220 left the schema (#1461).
+-- Rolling the access to the bank back to how 0222 left the schema (#1461).
 --
 -- What it costs an installation that runs it: every access of a business to
 -- its bank with its sealed PIN. What was fetched stays, the transactions and

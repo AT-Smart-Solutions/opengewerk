@@ -204,10 +204,10 @@ function Fetched({
  */
 function Missing({ days, mayWrite }: { readonly days: MissingDays; readonly mayWrite: boolean }) {
   const { problem, busy, change } = useBankChange()
-  const when =
+  const told =
     days.from === days.until
-      ? `Für den ${date(days.from)}`
-      : `Für einige Tage vom ${date(days.from)} bis ${date(days.until)}`
+      ? `Für den ${date(days.from)} hat die Bank keine Umsätze mehr geliefert.`
+      : `Vom ${date(days.from)} bis ${date(days.until)} hat die Bank nicht für alle Tage Umsätze geliefert.`
 
   return (
     <>
@@ -228,7 +228,7 @@ function Missing({ days, mayWrite }: { readonly days: MissingDays; readonly mayW
           ) : undefined
         }
       >
-        {`${when} hat die Bank keine Umsätze mehr geliefert.`}
+        {told}
         {mayWrite ? ' Bitte lies für diese Zeit einen Kontoauszug ein.' : null}
       </NoteBox>
       <Problem text={problem} />

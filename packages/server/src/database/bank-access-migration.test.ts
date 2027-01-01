@@ -5,9 +5,9 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { readMigrationIndex, runMigrations } from './migrations.js'
 import { connect, ownerDatabaseUrl, resetSchema, rollbackTo } from './test-database.js'
 
-/** 0221 (#1461) and its rollback, with an access, its PIN and what was fetched already. */
+/** 0223 (#1461) and its rollback, with an access, its PIN and what was fetched already. */
 
-const rollback = rollbackTo('0221_bank_access.sql')
+const rollback = rollbackTo('0223_bank_access.sql')
 const tenant = newId<'tenant'>()
 
 let admin: Pool
@@ -91,7 +91,7 @@ describe('the rollback of the access to the bank', () => {
   })
 
   it('can be followed by the next update, which runs as the owner of the tables', async () => {
-    const first = readMigrationIndex().find(({ tag }) => tag === '0221_bank_access')
+    const first = readMigrationIndex().find(({ tag }) => tag === '0223_bank_access')
 
     // As docs/entwicklung.md says it: what was done and that it was, both or neither.
     await admin.query(

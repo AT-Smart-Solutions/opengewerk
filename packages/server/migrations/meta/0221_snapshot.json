@@ -1,5 +1,5 @@
 {
-  "id": "7907a58b-27af-4e41-bb44-9ba77aa677d3",
+  "id": "3be144d2-06ed-43ce-94d8-2996a24134bb",
   "prevId": "e3cf992f-3739-4ef7-935d-4d8b87a4d8e8",
   "version": "7",
   "dialect": "postgresql",
@@ -3682,6 +3682,15 @@
           ],
           "using": "\"sync_conflicts\".\"tenant_id\" = nullif(current_setting('app.tenant_id', true), '')::uuid",
           "withCheck": "\"sync_conflicts\".\"tenant_id\" = nullif(current_setting('app.tenant_id', true), '')::uuid"
+        },
+        "readable_by_the_owner": {
+          "name": "readable_by_the_owner",
+          "as": "PERMISSIVE",
+          "for": "SELECT",
+          "to": [
+            "current_user"
+          ],
+          "using": "true"
         }
       },
       "checkConstraints": {},
@@ -17565,246 +17574,6 @@
         "access_requests_answer_after": {
           "name": "access_requests_answer_after",
           "value": "\"access_requests\".\"answer_due_on\" >= \"access_requests\".\"received_on\""
-        }
-      },
-      "isRLSEnabled": false
-    },
-    "public.bank_accesses": {
-      "name": "bank_accesses",
-      "schema": "",
-      "columns": {
-        "id": {
-          "name": "id",
-          "type": "uuid",
-          "primaryKey": true,
-          "notNull": true,
-          "default": "uuidv7()"
-        },
-        "tenant_id": {
-          "name": "tenant_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "bank_name": {
-          "name": "bank_name",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "iban": {
-          "name": "iban",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "url": {
-          "name": "url",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "bank_code": {
-          "name": "bank_code",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "login": {
-          "name": "login",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "start_day": {
-          "name": "start_day",
-          "type": "date",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "system_id": {
-          "name": "system_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "locked_at": {
-          "name": "locked_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "running_until": {
-          "name": "running_until",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "login_open": {
-          "name": "login_open",
-          "type": "boolean",
-          "primaryKey": false,
-          "notNull": true,
-          "default": false
-        },
-        "unclear_tries": {
-          "name": "unclear_tries",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true,
-          "default": 0
-        },
-        "last_ended_at": {
-          "name": "last_ended_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "last_failure": {
-          "name": "last_failure",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "last_succeeded_at": {
-          "name": "last_succeeded_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "last_added": {
-          "name": "last_added",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "last_balance_differs": {
-          "name": "last_balance_differs",
-          "type": "boolean",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "missing_from": {
-          "name": "missing_from",
-          "type": "date",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "missing_until": {
-          "name": "missing_until",
-          "type": "date",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "created_at": {
-          "name": "created_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "now()"
-        },
-        "updated_at": {
-          "name": "updated_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "now()"
-        },
-        "version": {
-          "name": "version",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true,
-          "default": 1
-        },
-        "updated_by": {
-          "name": "updated_by",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "device_id": {
-          "name": "device_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "deleted_at": {
-          "name": "deleted_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "change_sequence": {
-          "name": "change_sequence",
-          "type": "bigint",
-          "primaryKey": false,
-          "notNull": true,
-          "default": 0
-        }
-      },
-      "indexes": {},
-      "foreignKeys": {
-        "bank_accesses_tenant_id_tenants_id_fk": {
-          "name": "bank_accesses_tenant_id_tenants_id_fk",
-          "tableFrom": "bank_accesses",
-          "tableTo": "tenants",
-          "columnsFrom": [
-            "tenant_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
-          "onDelete": "restrict",
-          "onUpdate": "no action"
-        }
-      },
-      "compositePrimaryKeys": {},
-      "uniqueConstraints": {
-        "bank_accesses_tenant_id_key": {
-          "name": "bank_accesses_tenant_id_key",
-          "nullsNotDistinct": false,
-          "columns": [
-            "tenant_id",
-            "id"
-          ]
-        },
-        "bank_accesses_one_per_business": {
-          "name": "bank_accesses_one_per_business",
-          "nullsNotDistinct": false,
-          "columns": [
-            "tenant_id"
-          ]
-        }
-      },
-      "policies": {
-        "tenant_isolation": {
-          "name": "tenant_isolation",
-          "as": "PERMISSIVE",
-          "for": "ALL",
-          "to": [
-            "opengewerk_app"
-          ],
-          "using": "\"bank_accesses\".\"tenant_id\" = nullif(current_setting('app.tenant_id', true), '')::uuid",
-          "withCheck": "\"bank_accesses\".\"tenant_id\" = nullif(current_setting('app.tenant_id', true), '')::uuid"
-        }
-      },
-      "checkConstraints": {
-        "bank_accesses_named": {
-          "name": "bank_accesses_named",
-          "value": "char_length(\"bank_accesses\".\"bank_name\") between 1 and 100"
-        },
-        "bank_accesses_missing_days": {
-          "name": "bank_accesses_missing_days",
-          "value": "(\"bank_accesses\".\"missing_from\" is null and \"bank_accesses\".\"missing_until\" is null) or (\"bank_accesses\".\"missing_from\" is not null and \"bank_accesses\".\"missing_until\" is not null and \"bank_accesses\".\"missing_from\" <= \"bank_accesses\".\"missing_until\")"
-        },
-        "bank_accesses_tries_counted": {
-          "name": "bank_accesses_tries_counted",
-          "value": "\"bank_accesses\".\"unclear_tries\" between 0 and 2"
-        },
-        "bank_accesses_failure_known": {
-          "name": "bank_accesses_failure_known",
-          "value": "\"last_failure\" in ('refused', 'approval', 'no_camt', 'no_account', 'unreachable', 'no_answer', 'unreadable', 'failed')"
         }
       },
       "isRLSEnabled": false
@@ -32632,8 +32401,7 @@
       "values": [
         "smtp_password",
         "site_access",
-        "imap_password",
-        "bank_pin"
+        "imap_password"
       ]
     },
     "public.task_status": {

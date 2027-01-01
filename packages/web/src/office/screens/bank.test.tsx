@@ -1530,7 +1530,7 @@ describe('fetching from the bank', () => {
     const last = { at, added: 5 }
     const missing = { from: '2026-01-01' as never, until: '2026-11-28' as never }
     const sentence =
-      'Für einige Tage vom 01.01.2026 bis 28.11.2026 hat die Bank keine Umsätze mehr geliefert.'
+      'Vom 01.01.2026 bis 28.11.2026 hat die Bank nicht für alle Tage Umsätze geliefert.'
     const advice = 'Bitte lies für diese Zeit einen Kontoauszug ein.'
     const readIn = { name: 'Ist eingelesen' }
 
