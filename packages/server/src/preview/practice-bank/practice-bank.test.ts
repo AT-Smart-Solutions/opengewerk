@@ -194,7 +194,16 @@ describe('the practice bank', () => {
     expect(answer.status).toBe(204)
     expect((await fetched({})).answer.rawDocuments).toHaveLength(1)
 
-    for (const wrong of [{}, { documents: [paid] }, { documents: [[paid]], noted: paid }]) {
+    for (const wrong of [
+      null,
+      {},
+      { documents: [paid] },
+      { documents: [[null]] },
+      { documents: [[{ on: '20.12.2026', cents: 1 }]] },
+      { documents: [[{ on: '2026-12-20' }]] },
+      { documents: [[paid]], noted: paid },
+      { documents: [[paid]], noted: [null] },
+    ]) {
       const refused = await fetch(new URL('/practice/entries', bank.address), {
         method: 'PUT',
         body: JSON.stringify(wrong),
@@ -251,10 +260,19 @@ describe('the practice bank', () => {
     expect(await choose('fine')).toBe(204)
     expect(await signedIn()).toEqual([true, false])
     expect(await choose('no_camt')).toBe(204)
-    expect((await fetched({})).config.isTransactionSupported('HKCAZ')).toBe(true)
+
+    const without = await fetched({})
+
+    // The bank has it, and the account does not.
+    expect(without.config.isTransactionSupported('HKCAZ')).toBe(true)
+    expect(without.config.isAccountTransactionSupported(without.account, 'HKCAZ')).toBe(false)
     // Each begins from a bank without a fault: nothing of the one before is left.
     expect(await choose('fine')).toBe(204)
-    expect((await fetched({})).answer.rawDocuments).toHaveLength(1)
+
+    const again = await fetched({})
+
+    expect(again.config.isAccountTransactionSupported(again.account, 'HKCAZ')).toBe(true)
+    expect(again.answer.rawDocuments).toHaveLength(1)
 
     for (const wanted of ['toString', 'refused', '', 7, null, { silentAt: 'first' }]) {
       expect([wanted, await choose(wanted)]).toEqual([wanted, 400])

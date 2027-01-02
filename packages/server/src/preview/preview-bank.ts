@@ -152,7 +152,10 @@ export async function plantBankAccess(
     throw new PreviewRefused(`Unter ${url} antwortet keine Übungsbank.`)
   }
 
-  await database.forTenant({ tenantId, userId: previewUser.id, reason: 'preview' }, async (tx) => {
+  // Under the right the routes for it take, which the change log has a word for.
+  const identity = { tenantId, userId: previewUser.id, reason: 'journal.write' }
+
+  await database.forTenant(identity, async (tx) => {
     await tx.insert(bankAccesses).values({
       tenantId,
       bankName: 'Übungsbank',

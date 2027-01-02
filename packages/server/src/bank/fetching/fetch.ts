@@ -134,6 +134,8 @@ interface Place {
   run: Run
   /** What the fetch does to the count of unclear tries, should it end here. */
   tries: Tries
+  /** Until when the bank may be asked, a moment of `performance.now()`. */
+  readonly deadline: number
 }
 
 /** The place went to another fetch, or its time is up: nothing may be written. */
@@ -307,9 +309,12 @@ export class BankFetches implements BeforeApplicationShutdown {
       )
     }
 
-    const now = this.now()
-
     await this.writeEnd(identity.tenantId)
+
+    // From one moment on, both how long the place is kept and how long the bank may be asked: where
+    // the database takes its time, that is missing at the bank, and the place outlives the asking.
+    const now = this.now()
+    const deadline = performance.now() + this.limits.bankMs
 
     const begun = await this.database.forTenant(identity, async (tx) => {
       const access = await readAccess(tx)
@@ -352,7 +357,7 @@ export class BankFetches implements BeforeApplicationShutdown {
       return { access, run, pin: pin.value }
     })
 
-    this.track(this.fetch(identity, key, begun.access, begun.run, begun.pin, now))
+    this.track(this.fetch(identity, key, begun.access, begun.run, begun.pin, now, deadline))
   }
 
   private track(work: Promise<unknown>): void {
@@ -372,10 +377,11 @@ export class BankFetches implements BeforeApplicationShutdown {
     claimed: Run,
     pin: string,
     startedAt: Date,
+    deadline: number,
   ): Promise<void> {
     // The place as it was kept last, which is what the end of it is written to, and what the PIN
     // has been through by then.
-    const place: Place = { run: claimed, tries: 'kept' }
+    const place: Place = { run: claimed, tries: 'kept', deadline }
 
     try {
       await this.bringIn(identity, key, access, place, pin, startedAt)
@@ -553,11 +559,10 @@ export class BankFetches implements BeforeApplicationShutdown {
     taken: () => void,
     from: (maxDays: number | null) => IsoDate,
   ): Promise<Asked['answer']> {
-    const { bankMs, messageMs } = this.limits
-    const { run } = place
+    const { messageMs } = this.limits
+    const { run, deadline } = place
     const { url, bankCode, login, iban } = access
     const { productId } = this.fetching
-    const deadline = performance.now() + bankMs
 
     if (run.tries > 0 && !(await bankIsThere({ url, bankCode, productId }, deadline, messageMs))) {
       return { kind: 'unreachable' }

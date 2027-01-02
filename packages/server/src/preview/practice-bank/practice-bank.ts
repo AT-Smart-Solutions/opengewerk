@@ -194,6 +194,15 @@ interface Dialog {
   rest: { readonly mark: string; readonly parts: readonly (readonly Uint8Array[])[] } | null
 }
 
+/** Whether these are transactions, as far as each of them has to have a day and an amount. */
+const areEntries = (given: unknown): given is readonly CamtEntry[] =>
+  Array.isArray(given) &&
+  given.every((each: unknown) => {
+    const { on, cents } = (each ?? {}) as Partial<CamtEntry>
+
+    return typeof on === 'string' && /^\d{4}-\d\d-\d\d$/.test(on) && Number.isSafeInteger(cents)
+  })
+
 const fine: Said = { code: 10, text: 'Nachricht entgegengenommen.' }
 const done: Said = { code: 20, text: 'Auftrag ausgeführt.' }
 const nothingThere: Said = { code: 3010, text: 'Es liegen keine Umsätze vor.' }
@@ -590,10 +599,10 @@ export async function startPracticeBank(options: {
 
     // Only here: how the preview puts transactions in that name its own invoices.
     if (request.method === 'PUT' && request.url === '/practice/entries') {
-      const { documents, noted = [] } = JSON.parse(body) as Partial<Play>
+      const { documents, noted = [] } = (JSON.parse(body) ?? {}) as Partial<Play>
 
       // Kept as they are where these are none, or the next question would end in a fault.
-      if (!Array.isArray(documents) || !documents.every(Array.isArray) || !Array.isArray(noted)) {
+      if (!Array.isArray(documents) || !documents.every(areEntries) || !areEntries(noted)) {
         response.writeHead(400).end()
 
         return

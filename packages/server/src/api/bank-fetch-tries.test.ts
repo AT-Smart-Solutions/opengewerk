@@ -402,7 +402,7 @@ describe('a bank that is not there', () => {
 
   it('leaves too little time for the PIN where that question took it', async () => {
     await change('unclear_tries = 1')
-    limits.bankMs = 200
+    limits.bankMs = 1_000
     bank.play({ ...plainPlay, documents })
 
     const sent = count()
@@ -410,11 +410,38 @@ describe('a bank that is not there', () => {
 
     expect(await click()).toBe(202)
     await reached
-    await new Promise((resolve) => setTimeout(resolve, 250))
+    await new Promise((resolve) => setTimeout(resolve, 1_050))
     release()
     await fetches.settled()
     expect(sent.logins).toBe(0)
     expect(await state()).toMatchObject({ failure: 'unreachable', lastTry: true })
+  })
+
+  it('is asked nothing where the database kept the click waiting for all of its time', async () => {
+    limits.bankMs = 300
+    bank.play({ ...plainPlay, documents })
+
+    const sent = count()
+    const holding = await admin.connect()
+
+    try {
+      await holding.query('begin; select 1 from bank_accesses for update')
+
+      const clicked = Promise.allSettled([click()])
+
+      await new Promise((resolve) => setTimeout(resolve, 400))
+      await holding.query('rollback')
+      expect(await clicked).toEqual([{ status: 'fulfilled', value: 202 }])
+    } finally {
+      await holding.query('rollback')
+      holding.release()
+    }
+
+    await fetches.settled()
+    expect([sent.anonymous, sent.messages]).toEqual([0, 0])
+    expect(await state()).toMatchObject({ running: false, failure: 'unreachable', lastTry: false })
+    limits.bankMs = 20_000
+    expect(await fetched()).toMatchObject({ failure: null })
   })
 
   it('is asked that by whoever takes the place, whatever stood there when the click came', async () => {

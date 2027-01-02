@@ -730,7 +730,7 @@ describe('a PIN the bank refused', () => {
     'keeps the place until the %s login is answered, however late that is',
     async (at) => {
       bank.play({ refuses: { at, codes: [9800, 9942] } })
-      limits.bankMs = at === 'first' ? 100 : 700
+      limits.bankMs = at === 'first' ? 700 : 1_200
 
       const before = bank.logins
       const { reached, release } = bank.hold(at)
