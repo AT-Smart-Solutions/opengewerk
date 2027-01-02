@@ -27,6 +27,7 @@ import { type FetchFailure, keepBankPin } from '../bank/fetching/access.js'
 import { BankFetches, type BankFetching, type FetchingView } from '../bank/fetching/fetch.js'
 import { type CamtEntry, camtStatement } from '../bank/test-camt.js'
 import { applicationDatabaseUrl, connect, resetToMigrated } from '../database/test-database.js'
+import { readSecret } from '../secrets/store.js'
 import { runDeadlinesOf } from '../deadlines/engine.js'
 import { inTheMorningOf } from '../deadlines/test-clock.js'
 import {
@@ -1416,9 +1417,10 @@ describe('a fetch that writes what came', () => {
           .send(since)
           .expect(204)
       },
+      { missing: null, pin },
     ],
-    ['another PIN is kept', () => keepPin('geheim-0816')],
-  ])('goes through while %s, and so does that', async (_, meanwhile) => {
+    ['another PIN is kept', () => keepPin('geheim-0816'), { missing: since, pin: 'geheim-0816' }],
+  ])('goes through while %s, and so does that', async (_, meanwhile, left) => {
     const waiting = async (sessions: number) => {
       await expect
         .poll(
@@ -1455,8 +1457,13 @@ describe('a fetch that writes what came', () => {
     }
 
     await fetches.settled()
-    expect((await state()).failure).toBeNull()
+    expect(await state()).toMatchObject({ failure: null, missing: left.missing })
     expect(await transactions()).toHaveLength(5)
+    expect(
+      await database.forTenant({ tenantId: north.id, userId: 'test', reason: 'test' }, (tx) =>
+        readSecret(tx, key, north.id, 'bank_pin'),
+      ),
+    ).toMatchObject({ state: 'readable', value: left.pin })
   })
 })
 

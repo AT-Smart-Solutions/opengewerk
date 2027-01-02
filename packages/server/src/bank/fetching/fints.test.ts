@@ -879,8 +879,9 @@ describe('what the library does not hand over', () => {
 })
 
 describe('the connection to a bank', () => {
-  it('sends what signs in, asks and signs out, and nothing that moves money', () => {
-    // Everything this file has sent so far.
+  it('sends what signs in, asks and signs out, and nothing that moves money', async () => {
+    await ask()
+    // With everything this file has sent so far.
     expect(new Set(bank.segments)).toEqual(
       new Set(['HKIDN', 'HKVVB', 'HKSYN', 'HKSPA', 'HKCAZ', 'HKEND']),
     )
