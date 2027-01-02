@@ -362,7 +362,7 @@ function errorsAtLogin(codes: readonly number[]): readonly number[] {
   // Once and not for each code: a bank may send hundreds of thousands.
   const approval = codes.includes(strongLogin)
 
-  return codes.filter(
+  return [...new Set(codes)].filter(
     (code) =>
       code >= firstError && code !== strongLogin && !(approval && pointsElsewhere.has(code)),
   )
@@ -397,7 +397,7 @@ function refusedPin(exchanges: readonly Exchange[], first: boolean): Answer | nu
 
 /** What went wrong with an answer that says nothing against the PIN, or null where nothing did. */
 function troubleIn(exchanges: readonly Exchange[], response: ClientResponse): Answer | null {
-  const codes = response.bankAnswers.map((answer) => answer.code)
+  const codes = [...new Set(response.bankAnswers.map((answer) => answer.code))]
   const errors = codes.filter((code) => code >= firstError)
 
   // An approval counts as a success with the library, which has not looked at the rest then.

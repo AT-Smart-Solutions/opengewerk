@@ -1403,6 +1403,63 @@ describe('a click while another fetch waits for the transactions', () => {
   })
 })
 
+describe('a fetch that writes what came', () => {
+  const since = { from: '2026-02-01', until: '2026-03-01' }
+
+  it.each([
+    [
+      'the missing days are read in',
+      async () => {
+        await request(app.getHttpServer())
+          .post('/bank/missing-days/read-in')
+          .set('x-test-identity', owner)
+          .send(since)
+          .expect(204)
+      },
+    ],
+    ['another PIN is kept', () => keepPin('geheim-0816')],
+  ])('goes through while %s, and so does that', async (_, meanwhile) => {
+    const waiting = async (sessions: number) => {
+      await expect
+        .poll(
+          async () => {
+            const { rows } = await admin.query<{ n: number }>(
+              "select count(*)::int as n from pg_stat_activity where wait_event_type = 'Lock' and datname = current_database()",
+            )
+
+            return rows[0]?.n
+          },
+          { timeout: 10_000 },
+        )
+        .toBe(sessions)
+    }
+
+    await change('missing_from = $1, missing_until = $2', since.from, since.until)
+
+    // Holds the fetch between the statement and its transactions.
+    const holding = await admin.connect()
+
+    try {
+      await holding.query('begin; lock table bank_transactions in share mode')
+      expect(await click()).toBe(202)
+      await waiting(1)
+
+      const done = Promise.allSettled([meanwhile()])
+
+      await waiting(2)
+      await holding.query('rollback')
+      expect(await done).toEqual([{ status: 'fulfilled', value: undefined }])
+    } finally {
+      await holding.query('rollback')
+      holding.release()
+    }
+
+    await fetches.settled()
+    expect((await state()).failure).toBeNull()
+    expect(await transactions()).toHaveLength(5)
+  })
+})
+
 describe('a fetch nobody wrote the end of', () => {
   /** What a server takes with it that goes away. */
   const forget = () => {

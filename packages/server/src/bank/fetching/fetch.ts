@@ -40,6 +40,7 @@ import {
   type FetchFailure,
   finishRun,
   forgetMissing,
+  holdPlace,
   isLastTry,
   isLocked,
   isRunning,
@@ -488,6 +489,10 @@ export class BankFetches implements BeforeApplicationShutdown {
     const fits = answer.documents.map(balancesFit)
 
     await this.database.forTenant(identity, async (tx) => {
+      if (!(await holdPlace(tx, place.run))) {
+        throw new PlaceLost()
+      }
+
       let added = 0
 
       for (const [index, { file, blob, accepted }] of files.entries()) {

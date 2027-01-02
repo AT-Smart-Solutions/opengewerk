@@ -561,6 +561,7 @@ describe('a proxy in the environment', () => {
     expect(banks.map(({ messages }) => messages)).toEqual([1, 1])
     // One came from `fetch` at the end, which shows that the proxy is there and is asked.
     expect(proxied).toHaveLength(1)
-    expect(proxied[0]).toMatch(/^CONNECT 127\.0\.0\.1/)
+    // Older versions of Node ask it for a tunnel, newer ones hand it the request.
+    expect(proxied[0]).toMatch(/^(CONNECT |POST http:\/\/)127\.0\.0\.1/)
   }, 30_000)
 })

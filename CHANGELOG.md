@@ -14,6 +14,8 @@ die Versionsnummern folgen der [Semantischen Versionierung](https://semver.org/l
   schon da ist, auch aus einem eingelesenen Kontoauszug, erkennt OpenGewerk an der Nummer der Bank und übernimmt es
   nicht noch einmal. Ausnahme: Vergibt eine Bank bei jedem Abruf neue Nummern, kommen die Umsätze der letzten zehn Tage
   vor dem vorigen Abruf jedes Mal noch einmal. Ob es solche Banken gibt, zeigt erst der Test mit einem echten Konto.
+  Vergibt eine Bank gar keine Nummern, kommt von zwei gleichen Umsätzen eines Tages nur einer an, wenn sie in zwei
+  Dokumenten stehen.
   Lehnt die Bank die Anmeldung ab, versucht es OpenGewerk nicht noch einmal, damit die Bank den Zugang nicht sperrt.
   Bleibt eine klare Antwort aus, nachdem die PIN hinausging, endet der Abruf, und die Seite warnt: Geht es beim nächsten
   Mal wieder so aus, ist der Abruf gesperrt, bis eine neue PIN gespeichert ist. Bringt ein Abruf nichts, nennt die Seite

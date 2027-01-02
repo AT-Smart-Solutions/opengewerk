@@ -185,6 +185,23 @@ export async function keepRun(tx: TenantTransaction, run: Run, until: Date): Pro
 }
 
 /**
+ * Takes the row of the access for the rest of a transaction that writes what
+ * a fetch brought, or says that the place is lost. The row first and the
+ * counter of the business after it, which every row written takes: whoever
+ * reads missing days in or keeps another PIN takes them in this order, and
+ * the other way round each would wait for the other.
+ */
+export async function holdPlace(tx: TenantTransaction, run: Run): Promise<boolean> {
+  const held = await tx
+    .select({ id: bankAccesses.id })
+    .from(bankAccesses)
+    .where(ownPlace(run))
+    .for('update')
+
+  return held.length > 0
+}
+
+/**
  * Writes down that the bank refused the login, also late and also where the
  * place is lost: what counts is that this PIN was refused. Not where another
  * PIN was kept meanwhile, which nobody has tried yet.

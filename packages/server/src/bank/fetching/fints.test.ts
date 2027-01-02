@@ -184,6 +184,17 @@ describe('a bank that refuses', () => {
     ])
   })
 
+  // They stand in the log of the server, and a bank may say hundreds of thousands.
+  it('is told with each code once, at the login and with the question', async () => {
+    expect(await refusedAt('first', 9010, 9010)).toMatchObject({ codes: [9010] })
+
+    const two = { documents: [[paid], [fee]], parts: 2 }
+
+    expect(await ask({ ...two, refuses: { at: 'next', codes: [9210, 9210] } })).toMatchObject({
+      codes: [9050, 9210],
+    })
+  })
+
   it('locks with any error at the first login, and asks no second time', async () => {
     expect(await refusedAt('first', 9010)).toEqual({ kind: 'refused', lock: true, codes: [9010] })
     expect(await refusedAt('first', 9800)).toEqual({ kind: 'refused', lock: true, codes: [9800] })
