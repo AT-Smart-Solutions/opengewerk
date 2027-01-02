@@ -1,4 +1,5 @@
 import type { BankProposal } from '@opengewerk/domain'
+import { today } from '@opengewerk/platform-web/format'
 import { onlineManager, QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
@@ -1281,8 +1282,8 @@ describe('fetching from the bank', () => {
     balanceDiffers: false,
     missing: null,
   }
-  /** Noon today, whatever today is. */
-  const at = new Date(new Date().setHours(12, 0, 0, 0)).toISOString()
+  /** Around noon in Germany today, whatever today is there. */
+  const at = `${today()}T11:00:00.000Z`
   const stands = (change: Partial<BankFetching> = {}) => {
     answers.set(path, view([row()], { fetching: { ...never, ...change } }))
   }

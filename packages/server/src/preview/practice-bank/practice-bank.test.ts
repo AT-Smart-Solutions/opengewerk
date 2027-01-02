@@ -174,6 +174,17 @@ describe('the practice bank', () => {
 
     expect(answer.status).toBe(204)
     expect((await fetched({})).answer.rawDocuments).toHaveLength(1)
+
+    for (const wrong of [{}, { documents: [paid] }, { documents: [[paid]], noted: paid }]) {
+      const refused = await fetch(new URL('/practice/entries', bank.address), {
+        method: 'PUT',
+        body: JSON.stringify(wrong),
+      })
+
+      expect(refused.status).toBe(400)
+    }
+
+    expect((await fetched({})).answer.rawDocuments).toHaveLength(1)
   })
 
   it('plays a fault from outside by its name, and keeps the transactions it has', async () => {

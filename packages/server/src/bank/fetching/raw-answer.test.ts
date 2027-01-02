@@ -43,6 +43,23 @@ describe('the codes of an answer', () => {
     ).toEqual([10])
   })
 
+  it('are none of a document the answer broke off in', () => {
+    const text = writeMessage(envelope, [
+      aboutMessage({ code: 10, text: 'Gut' }),
+      {
+        id: 'HICAZ',
+        version: 1,
+        content: `a:b+c+${binary("<Ustrd>'HIRMG:3:2+9942::Nein'</Ustrd>")}`,
+      },
+    ])
+
+    expect(codesIn(text.slice(0, text.indexOf('</Ustrd>')), true)).toEqual([10])
+    // What came before it still counts.
+    const late = writeMessage(envelope, refused)
+
+    expect(codesIn(late.slice(0, late.indexOf('PIN ung')), true)).toEqual([9800, 9942])
+  })
+
   it('are none in a page of the web', () => {
     expect(codesIn(textOf('<html>9942 HIRMG</html>'))).toEqual([])
     expect(codesIn('')).toEqual([])

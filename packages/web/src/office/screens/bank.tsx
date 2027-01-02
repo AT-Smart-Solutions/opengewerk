@@ -305,7 +305,9 @@ export function BankScreen() {
     setOwn(null)
   }
 
-  // The button comes back whatever happens, a server that stays away or a clock that was set.
+  // Lets go of it after all where the server says nothing of its end, one that stays away or a clock
+  // that was set. From then on what it said last counts, and where that is a fetch under way, the
+  // page goes on asking.
   useEffect(() => {
     if (own === null) {
       return

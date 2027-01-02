@@ -590,7 +590,14 @@ export async function startPracticeBank(options: {
 
     // Only here: how the preview puts transactions in that name its own invoices.
     if (request.method === 'PUT' && request.url === '/practice/entries') {
-      const { documents, noted = [] } = JSON.parse(body) as Pick<Play, 'documents'> & Partial<Play>
+      const { documents, noted = [] } = JSON.parse(body) as Partial<Play>
+
+      // Kept as they are where these are none, or the next question would end in a fault.
+      if (!Array.isArray(documents) || !documents.every(Array.isArray) || !Array.isArray(noted)) {
+        response.writeHead(400).end()
+
+        return
+      }
 
       played = { ...played, documents, noted }
       response.writeHead(204).end()

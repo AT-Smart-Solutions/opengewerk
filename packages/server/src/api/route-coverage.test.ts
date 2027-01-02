@@ -71,10 +71,14 @@ describe('every route', () => {
       'POST /bank/missing-days/read-in',
     ])
     expect(undeclared(routesOf(withBank)).map((route) => route.name)).toEqual([])
-    expect(routesOf(withBank).find(({ name }) => name === 'POST /bank/fetch')).toMatchObject({
-      isPublic: false,
-      writes: true,
-    })
+
+    for (const path of ['POST /bank/fetch', 'POST /bank/missing-days/read-in']) {
+      expect(routesOf(withBank).find(({ name }) => name === path)).toMatchObject({
+        permission: 'journal.write',
+        isPublic: false,
+        writes: true,
+      })
+    }
   })
 
   /**

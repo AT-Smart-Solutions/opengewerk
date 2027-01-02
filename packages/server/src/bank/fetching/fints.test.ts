@@ -430,6 +430,24 @@ describe('a login whose outcome is not clear', () => {
     expect(await said('order', [broken])).toEqual({ kind: 'unreadable', lock: false })
   })
 
+  it('takes no text of a document for a code of the bank where the answer breaks off in it', async () => {
+    const document = binary(`'HIRMG:3:2+9942::Nein'${'x'.repeat(2_000)}`)
+
+    expect(
+      await ask({
+        instead: {
+          at: 'order',
+          status: 200,
+          segments: [
+            aboutMessage({ code: 20, text: 'Gut' }),
+            { id: 'HICAZ', version: 1, content: `a:b+c+${document}` },
+          ],
+          cut: true,
+        },
+      }),
+    ).toEqual({ kind: 'unreadable', lock: false })
+  })
+
   it('reads the code for the PIN also without the Base64', async () => {
     expect(await ask({ bare: true, refuses: { at: 'first', codes: [9800, 9942] } })).toEqual({
       kind: 'refused',
@@ -664,6 +682,7 @@ describe('a code that says the PIN is good for nothing', () => {
   it.each([...alwaysLock])('ends the fetch, and nothing more goes out after %i', async (code) => {
     for (const [at, before] of [
       ['first', ['HKIDN', 'HKVVB', 'HKSYN']],
+      ['accounts', ['HKSPA']],
       ['second', ['HKIDN', 'HKVVB']],
     ] as const) {
       const already = bank.segments.length

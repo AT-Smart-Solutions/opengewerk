@@ -287,7 +287,7 @@ class Connection extends HttpClient {
       const text = textOf(sent)
       const isMessage = text.startsWith(messageStart)
 
-      exchange.codes = codesIn(text)
+      exchange.codes = codesIn(text, !reply.whole)
 
       if (succeeded ? isMessage : exchange.codes.length > 0) {
         exchange.outcome = 'unreadable'

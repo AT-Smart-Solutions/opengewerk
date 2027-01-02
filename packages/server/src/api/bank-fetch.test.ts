@@ -1582,7 +1582,8 @@ describe('a fetch nobody wrote the end of', () => {
 })
 
 describe('all of it', () => {
-  it('sent the bank nothing but questions', () => {
+  it('sent the bank nothing but questions', async () => {
+    await fetched()
     expect(new Set(bank.segments)).toEqual(
       new Set(['HKIDN', 'HKVVB', 'HKSYN', 'HKSPA', 'HKCAZ', 'HKEND']),
     )

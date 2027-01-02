@@ -484,10 +484,14 @@ describe('a server that goes away', () => {
     const sent = count()
     const play = { looksAtPinFrom: 'order' } as const
 
+    bank.play({ ...plainPlay, ...play })
+
+    const already = bank.segments.length
+
     await out('ending')
     expect(await click()).toBe(202)
-    bank.play({ ...plainPlay, ...play })
     await fetches.settled()
+    expect(bank.segments.slice(already)).toContain('HKCAZ')
     await out()
     forget()
 

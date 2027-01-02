@@ -4,8 +4,12 @@
  * that says the PIN was refused. Only numbers leave here, never a text.
  */
 
-/** Takes a text apart at a sign, but not at one that is escaped or inside of binary data. */
-function split(text: string, separator: string): string[] {
+/**
+ * Takes a text apart at a sign, but not at one that is escaped or inside of
+ * binary data. Where the answer broke off (`cutOff`), binary data that should
+ * go on past its end is what is left of it, and not a wrong length.
+ */
+function split(text: string, separator: string, cutOff = false): string[] {
   const parts: string[] = []
   let start = 0
 
@@ -21,6 +25,8 @@ function split(text: string, separator: string): string[] {
       // A length nothing ends at is a wrong one: what it hides may be the code.
       if (end > 0 && (end === text.length || "'+:".includes(text[end] ?? '?'))) {
         at = end - 1
+      } else if (cutOff && end > text.length) {
+        break
       }
     } else if (sign === separator) {
       parts.push(text.slice(start, at))
@@ -32,10 +38,10 @@ function split(text: string, separator: string): string[] {
 }
 
 /** The segments, those in the envelope among them. */
-const segmentsIn = (text: string): string[] =>
-  split(text, "'").flatMap((segment) =>
+const segmentsIn = (text: string, cutOff = false): string[] =>
+  split(text, "'", cutOff).flatMap((segment) =>
     segment.startsWith('HNVSD:')
-      ? split(segment.slice(segment.indexOf('+') + 1).replace(/^@\d+@/, ''), "'")
+      ? split(segment.slice(segment.indexOf('+') + 1).replace(/^@\d+@/, ''), "'", cutOff)
       : [segment],
   )
 
@@ -46,9 +52,9 @@ export const messageStart = 'HNHBK'
 export const textOf = (body: string): string =>
   body.startsWith(messageStart) ? body : Buffer.from(body, 'base64').toString('latin1')
 
-/** Every code the bank says, about the message and about its orders. */
-export const codesIn = (text: string): number[] =>
-  segmentsIn(text)
+/** Every code the bank says, about the message and about its orders, also where the answer broke off. */
+export const codesIn = (text: string, cutOff = false): number[] =>
+  segmentsIn(text, cutOff)
     .filter((segment) => /^HIRM[GS]:/.test(segment))
     .flatMap((segment) => split(segment, '+').slice(1))
     .flatMap((said) => /^(\d{4})(?::|$)/.exec(said)?.[1] ?? [])

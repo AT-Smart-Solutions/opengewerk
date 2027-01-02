@@ -340,7 +340,9 @@ describe('an installation', () => {
       const click = () =>
         request(application.getHttpServer()).post('/bank/fetch').set('x-test-identity', owner)
 
-      expect((await click().expect(422)).body).toMatchObject({ message: /nur über HTTPS/ as never })
+      expect((await click().expect(422)).body).toMatchObject({
+        message: expect.stringMatching(/nur über HTTPS/) as string,
+      })
 
       await admin.query('update bank_accesses set url = $1', [
         bank.address.replace('http:', 'https:'),
