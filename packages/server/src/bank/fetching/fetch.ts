@@ -157,7 +157,12 @@ const failureOf = (access: BankAccessRow, now: Date): FetchFailure | null =>
  * Why no bank is asked at an address, whatever the rule says that was handed
  * in. An access that is locked is free again with another PIN alone, and
  * nobody can type one in yet (#1462): a business whose bank was away twice
- * would be stuck. The step that brings that takes this out.
+ * would be stuck.
+ *
+ * And the library reads each document in this process, before any limit of
+ * this application: a bank that means harm could keep the server busy with a
+ * small one. The step that brings the PIN takes this out, and not before
+ * that reading has a limit of its own.
  */
 const elsewhereProblem = (address: string): string | null =>
   URL.canParse(address) && new URL(address).hostname === '127.0.0.1'

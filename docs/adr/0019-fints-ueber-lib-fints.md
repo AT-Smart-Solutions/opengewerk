@@ -50,7 +50,7 @@ Gewählt: **Option 1**. Option 2 braucht einen weiteren Container mit einer Java
 - Gut, weil ein abgerufenes Dokument denselben Weg nimmt wie ein hochgeladenes, samt Virenscanner und Archiv.
 - Gut, weil sich die Bibliothek ersetzen lässt, ohne dass Route, Tabelle oder Seite davon wissen.
 - Schlecht, weil hinter `lib-fints` im Wesentlichen ein Entwickler steht. Hört er auf, muss OpenGewerk die Fassung selbst pflegen oder wechseln.
-- Schlecht, weil acht weitere Pakete mitkommen, darunter der zweite XML-Leser, der Antworten der Bank trotzdem zu sehen bekommt.
+- Schlecht, weil acht weitere Pakete mitkommen, darunter der zweite XML-Leser, der Antworten der Bank trotzdem zu sehen bekommt. Er liest sie im Serverprozess, bevor Größengrenze und Virenscanner greifen, und ein präpariertes Dokument kann ihn lange beschäftigen. Bevor OpenGewerk eine echte Bank fragt, braucht das eine eigene Grenze (#1462).
 - Schlecht, weil ein Absturz während der Anmeldung sperrt, obwohl die PIN vielleicht stimmt.
 - Schlecht, weil zwei Störungen hintereinander sperren, auch wenn die PIN stimmt.
 - Schlecht, weil ein Abruf auch dann nichts bringt, wenn nur die Frage nach den Konten ohne Antwort bleibt. Die Umsätze ließen sich auch ohne sie holen, aber nur mit weiteren Nachrichten mit PIN.

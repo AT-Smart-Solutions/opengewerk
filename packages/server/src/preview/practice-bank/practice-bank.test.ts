@@ -4,7 +4,7 @@ import { dirname, join, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { FinTSClient, FinTSConfig } from 'lib-fints'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { readStatements } from '../../bank/read-camt.js'
 import { type CamtEntry, camtStatement } from '../../bank/test-camt.js'
@@ -43,6 +43,7 @@ beforeEach(async () => {
 })
 
 afterEach(async () => {
+  vi.restoreAllMocks()
   await bank.stop()
 })
 
@@ -160,10 +161,28 @@ describe('the practice bank', () => {
     expect(none.answer.rawDocuments).toEqual([])
 
     const noted = { ...paid, status: 'PDNG' }
+    const replies: Promise<string>[] = []
+    const straight = globalThis.fetch
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (...asked) => {
+      const reply = await straight(...asked)
+
+      replies.push(reply.clone().text())
+
+      return reply
+    })
+
     const both = await fetched({ documents: [[fee]], noted: [noted] })
+    const said = (await Promise.all(replies))
+      .map((reply) => Buffer.from(reply, 'base64').toString('utf8'))
+      .filter((reply) => reply.includes('HICAZ:'))
 
     expect(both.answer.success).toBe(true)
     expect(both.answer.rawDocuments).toHaveLength(1)
+    // It was sent all the same, behind what is booked and not among it.
+    expect(said).toHaveLength(1)
+    expect(said[0]).toMatch(/Entgelt für Kontoführung[^]*<\/Document>\+@\d+@[^]*PDNG/)
+    expect(Buffer.from(both.answer.rawDocuments?.[0]?.bytes ?? []).toString()).not.toContain('PDNG')
   })
 
   it('takes other transactions over HTTP, which is how the preview fills it', async () => {
