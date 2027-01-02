@@ -1,5 +1,4 @@
--- Takes back 0106. The setting stays in its enum, as a value cannot be taken
--- out of one (0066); its rows go, so that nothing reads one.
+-- Takes back 0106. The setting goes with its rows.
 --
 -- It stops while a document was fixed with version 14 of its content or a
 -- later one: a snapshot never changes, and the version before reads only up to
@@ -12,6 +11,7 @@
 DO $$
 DECLARE
 	forced boolean := (SELECT relforcerowsecurity FROM pg_class WHERE oid = 'public.document_snapshots'::regclass);
+	owner name := (SELECT tableowner FROM pg_tables WHERE schemaname = 'public' AND tablename = 'tenants');
 BEGIN
 	IF forced THEN
 		ALTER TABLE document_snapshots NO FORCE ROW LEVEL SECURITY;
@@ -30,5 +30,13 @@ BEGIN
 	DELETE FROM "tenant_parameters" WHERE "key" = 'delivery_note.mail_on_signature';
 	PERFORM set_config('app.reason', '', true);
 	ALTER TABLE "tenant_parameters" FORCE ROW LEVEL SECURITY;
+
+	-- The type is made anew without what 0106 added, and goes to the owner of
+	-- the tables: the next update adds it again as that owner (#1525).
+	ALTER TYPE "public"."tenant_parameter_key" RENAME TO "tenant_parameter_key_before";
+	CREATE TYPE "public"."tenant_parameter_key" AS ENUM('small_business.claimed', 'invoice.payment_term_days', 'e_invoice.transition_claimed', 'cash_accounting.permitted', 'report.mail_on_signature', 'material.markup_basis_points', 'material.markup_on_metal');
+	ALTER TABLE "tenant_parameters" ALTER COLUMN "key" TYPE "public"."tenant_parameter_key" USING "key"::text::"public"."tenant_parameter_key";
+	DROP TYPE "public"."tenant_parameter_key_before";
+	EXECUTE format('ALTER TYPE "public"."tenant_parameter_key" OWNER TO %I', owner);
 END
 $$;
