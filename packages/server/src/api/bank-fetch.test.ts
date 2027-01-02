@@ -219,7 +219,7 @@ beforeAll(async () => {
   }).compile()
 
   app = built.createNestApplication({ rawBody: true })
-  await app.init()
+  await app.listen(0, '127.0.0.1')
   fetches = app.get(BankFetches)
 
   for (const each of [north, south]) {
@@ -877,7 +877,7 @@ describe('a PIN the bank refused', () => {
     }).compile()
     const restarted = second.createNestApplication()
 
-    await restarted.init()
+    await restarted.listen(0, '127.0.0.1')
 
     try {
       await request(restarted.getHttpServer())
@@ -1364,7 +1364,7 @@ describe('how a fetch ended, as the page is told', () => {
     }).compile()
     const again = built.createNestApplication()
 
-    await again.init()
+    await again.listen(0, '127.0.0.1')
 
     try {
       const { body } = await request(again.getHttpServer())

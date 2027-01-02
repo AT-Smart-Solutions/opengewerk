@@ -112,7 +112,7 @@ async function started(identities: IdentitySource, options: ApiOptions): Promise
   }
 
   application.use(express.json())
-  await application.init()
+  await application.listen(0, '127.0.0.1')
 
   return application
 }

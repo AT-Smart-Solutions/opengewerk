@@ -59,7 +59,7 @@ const started = async () => {
   }).compile()
   const application = built.createNestApplication()
 
-  await application.init()
+  await application.listen(0, '127.0.0.1')
   application.get(BankFetches).now = () => clock
 
   return application
