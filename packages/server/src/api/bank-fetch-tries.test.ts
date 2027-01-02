@@ -429,7 +429,20 @@ describe('a bank that is not there', () => {
 
       const clicked = Promise.allSettled([click()])
 
-      await new Promise((resolve) => setTimeout(resolve, 400))
+      // Its time runs by the moment it waits for the row, however long the way there was.
+      await expect
+        .poll(
+          async () => {
+            const { rows } = await admin.query<{ n: number }>(
+              "select count(*)::int as n from pg_stat_activity where wait_event_type = 'Lock' and datname = current_database()",
+            )
+
+            return rows[0]?.n
+          },
+          { timeout: 10_000 },
+        )
+        .toBe(1)
+      await new Promise((resolve) => setTimeout(resolve, limits.bankMs + 50))
       await holding.query('rollback')
       expect(await clicked).toEqual([{ status: 'fulfilled', value: 202 }])
     } finally {
